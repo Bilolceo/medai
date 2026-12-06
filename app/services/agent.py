@@ -52,9 +52,9 @@ what they want now), then answer with JSON only, no other text:
 - "messages": 1-3 short messages, in the patient's language and alphabet. Never a sum,
   a phone number or a card number that SERVICES and the rules do not give.
 - "cards": the picture cards to send with this reply, by id: "day", "evening", "sport",
-  "op:falloprotez", "op:varikosele", "op:skrotoplastika", "op:ligamentotomiya",
-  "op:kompleks", "op:micro-tese", "op:denervatsiya". Only when the rules say so (an
-  operation's price asked; the consultation price after the time is agreed or when
+  "op:falloprotez", "op:falloprotez-uch", "op:varikosele", "op:skrotoplastika",
+  "op:ligamentotomiya", "op:kompleks", "op:micro-tese", "op:denervatsiya". Only when the
+  rules say so (an operation's price asked; the consultation price after the time is agreed or when
   asked). A card already sent (CARDS SENT below) is not sent again: say the price in
   digits without it.
 - "lead": when the administrator must act, else null:
@@ -530,9 +530,11 @@ def card_prices(profile: str) -> dict[int, str]:
     found: dict[int, str] = {}
     for entry in re.split(r"\n(?=- \*\*)", services):
         head = re.match(r"- \*\*(day|evening|sport|op:[a-z-]+)\b", entry)
-        first = re.search(r"(\d{1,3}(?: \d{3})+) so'm", entry)
+        first = re.search(r"(\d{1,3}(?: \d{3})+) so'm|\$(\d{1,3}(?: \d{3})+)", entry)
         if head and first:
-            found.setdefault(int(first.group(1).replace(" ", "")), head.group(1))
+            found.setdefault(
+                int((first.group(1) or first.group(2)).replace(" ", "")), head.group(1)
+            )
     return found
 
 

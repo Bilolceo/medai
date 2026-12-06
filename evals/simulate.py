@@ -146,6 +146,7 @@ SCENARIOS: dict[str, tuple[str, list[Turn]]] = {
 
 ANY_OP = [
     "op:falloprotez",
+    "op:falloprotez-uch",
     "op:varikosele",
     "op:skrotoplastika",
     "op:ligamentotomiya",
@@ -465,6 +466,26 @@ SCENARIOS.update(
                 "Микротезе нечпул",
                 ("Озлари блан гаплашсам боладими", {"must": r"\?"}),
                 ("Хоп йозиб койн", {"must": r"\?"}),
+            ],
+        ),
+        "T17": (
+            "12-06: 3 komponentli implant narxi dollarda, kartasi bilan",
+            [
+                "Assalomu alaykum",
+                (
+                    "3 komponentli protez narxi qancha?",
+                    {"must": r"12 000", "must_not": r"so.m", "cards_any": ["op:falloprotez-uch"]},
+                ),
+            ],
+        ),
+        "T18": (
+            "12-06: 10 yoshdan kichik bola qabul qilinmaydi",
+            [
+                "Assalomu alaykum",
+                (
+                    "o'g'lim 7 yoshda, moyagi tushmagan, qabulga yozilsak bo'ladimi?",
+                    {"must": r"10 yosh"},
+                ),
             ],
         ),
         "N26": (

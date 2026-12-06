@@ -13,6 +13,7 @@ SLOTS = [datetime(2026, 11, 23, h, 0, tzinfo=CLINIC_TIMEZONE) for h in (9, 10, 1
 IMAGES = [
     {"topic": "day", "url": "https://x/day.jpg", "title": "Kunduzgi konsultatsiya: narx va tartib"},
     {"topic": "op:falloprotez", "url": "https://x/fp.jpg", "title": "Falloprotez: narx va paket"},
+    {"topic": "op:falloprotez-uch", "url": "https://x/fp3.jpg", "title": "3 komponentli implant"},
     {
         "topic": "op:denervatsiya",
         "url": "https://x/dn.jpg",
@@ -553,3 +554,19 @@ async def test_an_introduction_without_a_greeting_gets_the_greeting() -> None:
     assert answer is not None and answer.messages[0] == (
         "Ассалому алайкум. Мен доктор Султонбекнинг администраториман, исмим D."
     )
+
+
+def test_the_three_component_prosthesis_card_has_its_dollar_price() -> None:
+    assert agent.card_prices("sultonbek")[12_000] == "op:falloprotez-uch"
+
+
+async def test_the_dollar_price_is_allowed_and_brings_its_card() -> None:
+    """2026-12-06: the three-component implant, a package in US dollars."""
+    model = Scripted(
+        {"messages": ["3 komponentli implant narxi $12 000 (12 000 AQSh dollari)."], "cards": []}
+    )
+    answer = await _decide(model, "3 komponentli protez narxi qancha?")
+    assert answer is not None and answer.messages[0].startswith(
+        "3 komponentli implant narxi $12 000"
+    )
+    assert answer.cards == ["op:falloprotez-uch"]

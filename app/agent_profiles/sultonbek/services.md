@@ -26,8 +26,15 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   Words: falloprotez, protez, протез, protes, ператез, бупратез, implant, inplant, имплант, иплант, имлант, empelant,
   inpulant, implantatsiya, пенил имплант, pinel implant, "1 komponentli", "bir komponentli", "1ком", "однокомпонентный",
   "бир компанеттуу". Ads send "1 komponentli protez narxi?" and "Protezning tarkibi va xususiyatlari…" — these are
-  real questions about the prosthesis. Two- or three-component prostheses: only the one-component has a price here —
-  "boshqa turlari bo'yicha doktor konsultatsiyada aytadi".
+  real questions about the prosthesis.
+- **op:falloprotez-uch — Penile prosthesis, three-component: $12 000 (12 000 AQSh dollari)**, package price in
+  US dollars — say it as "$12 000 (12 000 AQSh dollari)", never in so'm. Included: the three-component implant,
+  tests, anaesthesia, the operation, 1 day in hospital, dressing changes (Dr Sultonbek's card, 2026-12-06).
+  Words: "3 komponentli", "uch komponentli", "3ком", "трёхкомпонентный", "3 компонентли", "уч компонентли",
+  "gidravlik protez", "надувной протез".
+  **Prosthesis asked without saying which** ("falloprotez narxi?", "protez qancha?"): both — op:falloprotez
+  (one-component, 30 000 000 so'm) and op:falloprotez-uch (three-component, $12 000); which one fits, the doctor
+  decides at the examination. Two-component: no price here — "doktor konsultatsiyada aytadi".
 - **op:varikosele — Varicocele, Marmar method: 4 500 000 so'm**, everything included (tests, operation, dressings).
   Enlarged testicular veins; the veins are tied under a microscope; whether it is needed is decided at the examination.
   Words: varikosele, varikotsele, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
