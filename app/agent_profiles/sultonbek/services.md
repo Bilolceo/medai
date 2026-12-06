@@ -5,7 +5,8 @@ A complaint ("tez bo'shanish bor", "ereksiya yo'q", "farzand bo'lmayapti") is NO
 it goes to the consultation. Only the operation's name, or "operatsiya" with what it does, is an operation.
 
 ## Consultations (cards: "day", "evening", "sport")
-- **day — Daytime consultation**, Mon–Sat 09:00–16:00, online (video call) or at the clinic: 2-stage,
+- **day — Daytime consultation**, Mon–Sat 09:00–16:00, at the clinic (online by video call when the patient
+  asks for it): 2-stage,
   **330 000 so'm**; to book, stage 1 = 50% = **165 000 so'm** ahead, the rest on the day.
   Stage 1 (30 min): listens to the complaints, finds the main cause, answers questions, orders the tests.
   Stage 2 (30 min): reviews the test results, writes the treatment plan, answers questions.

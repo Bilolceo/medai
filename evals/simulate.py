@@ -426,7 +426,7 @@ SCENARIOS.update(
                     {"must_not": r"(?i)klinikaga kel|video qo"},
                 ),
                 ("Ayub", {"must_not": r"(?i)klinikaga kel|video qo|\d{1,2}:\d{2}"}),
-                ("gulistondan", {"must": r"(?i)klinika|onlayn|video"}),
+                ("gulistondan", {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video"}),
             ],
         ),
         "T13": (
@@ -486,6 +486,31 @@ SCENARIOS.update(
                     "o'g'lim 7 yoshda, moyagi tushmagan, qabulga yozilsak bo'ladimi?",
                     {"must": r"10 yosh"},
                 ),
+            ],
+        ),
+        "T19": (
+            "12-06: viloyatdan — avval klinikaga taklif, onlayn faqat kela olmasa",
+            [
+                "Assalomu alaykum",
+                "ereksiya muammosi bor",
+                "yarim yildan beri",
+                "yo'q davolanmaganman",
+                "Jasur",
+                (
+                    "Samarqanddan",
+                    {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video|\d{1,2}:\d{2}"},
+                ),
+                ("uzoq-da, kela olmayman", {"must": r"(?i)onlayn|video"}),
+            ],
+        ),
+        "T20": (
+            "12-06: Toshkent, bemor o'zi onlayn so'raydi — onlayn beriladi",
+            [
+                "Assalomu alaykum",
+                "tez bo'shanish bor, 1 yildan beri, davolanmaganman",
+                "Akmal",
+                ("Toshkentdan", {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video"}),
+                ("onlayn bo'ladimi?", {"must": r"(?i)onlayn|video"}),
             ],
         ),
         "N26": (

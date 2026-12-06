@@ -329,10 +329,15 @@ def _with_introduction(
     alphabet = script if script in _INTRO_IN_RULES else "uz-latn"
     hello = _GREETING[alphabet][0 if _GREETS.search(user_message) else 1]
     if any(_INTRODUCED.search(m) for m in answer.messages):
-        # Introduced, but "Мен доктор…" with no greeting before it.
+        # Introduced, but with no greeting, or the wrong one: "Assalomu
+        # alaykum" back to a patient who greeted (2026-12-06) -- the reply to a
+        # greeting is "Va alaykum assalom".
         first = answer.messages[0]
-        if _INTRODUCED.search(first) and not _SAID_GREETING.match(first):
+        said = _SAID_GREETING.match(first)
+        if _INTRODUCED.search(first) and not said:
             answer.messages[0] = f"{hello} {first}"
+        elif said and said.group(0).strip() != hello:
+            answer.messages[0] = f"{hello} {first[said.end():].strip()}"
         return
     intro = introduction(profile, alphabet)
     if intro is None:
@@ -415,11 +420,19 @@ def _drop_questions(message: str, keys: Sequence[str]) -> str:
 # A time offered or booked ("ertaga 09:00 da") -- not a range like the
 # working hours "09:00–16:00", which may be told at any step.
 _A_TIME = re.compile(r"(?<![–-])(?<![–-] )\b(?:[01]?\d|2[0-3])[:.][0-5]\d\b(?! ?[–-])")
-# The offer question, steps 7a/7b: clinic or online, day or evening.
-_OFFER = re.compile(
-    r"(?i)klinikaga kel|onlayn maslahat|video qo.ng.iroq|kunduzgi .*kechki"
-    r"|клиникага кел|онлайн маслаҳат|видео қўнғироқ|кундузги .*кечки"
-    r"|в клинику|онлайн[- ]консультац|дневн.*вечерн"
+# The offer, step 7a: the clinic invitation ("Doktor ko'rigiga klinikaga
+# kelishingizni tavsiya qilamiz… Kela olasizmi?") -- an offer whether or not
+# it ends in a question (2026-12-06: said before the place, the place asked
+# in the next bubble).
+_INVITE = re.compile(
+    r"(?i)klinikaga kel|ko.rig[ia]ga kel|ko.rikka kel|kela olasizmi"
+    r"|клиникага кел|кўриги?га кел|кўрикка кел|кела оласизми|в клинику|на осмотр"
+)
+# Step 7b and online: an offer when asked as a question -- an answer to the
+# patient's own "onlayn bormi?" is not.
+_OFFER_Q = re.compile(
+    r"(?i)onlayn maslahat|video qo.ng.iroq|kunduzgi .*kechki"
+    r"|онлайн маслаҳат|видео қўнғироқ|кундузги .*кечки|онлайн[- ]консультац|дневн.*вечерн"
 )
 
 
@@ -432,7 +445,7 @@ def _too_early(answer: "Answer") -> list[str]:
         return []
     if any(_A_TIME.search(m) for m in answer.messages):
         need: tuple[str, ...] = ("name", "place", "visit")
-    elif any(_OFFER.search(m) and "?" in m for m in answer.messages):
+    elif any(_INVITE.search(m) or (_OFFER_Q.search(m) and "?" in m) for m in answer.messages):
         need = ("name", "place")
     else:
         return []
@@ -473,7 +486,7 @@ def _stalls(answer: "Answer") -> bool:
 _STEP = {
     "name": "their name (step 4)",
     "place": "where they are from (step 5)",
-    "visit": "whether they come to the clinic or talk online (step 7a)",
+    "visit": "whether they will come to the clinic (step 7a: invite them; online only if they ask)",
 }
 
 

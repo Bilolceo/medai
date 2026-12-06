@@ -570,3 +570,80 @@ async def test_the_dollar_price_is_allowed_and_brings_its_card() -> None:
         "3 komponentli implant narxi $12 000"
     )
     assert answer.cards == ["op:falloprotez-uch"]
+
+
+async def test_the_clinic_invitation_waits_for_the_name_and_the_place() -> None:
+    """2026-12-06: the doctor wants the clinic first -- the invitation is the
+    offer of step 7a and comes after the name and the place like any offer."""
+    model = Scripted(
+        {
+            "messages": [
+                "Doktor ko'rigiga klinikaga kelishingizni tavsiya qilamiz. Kela olasizmi?"
+            ],
+            "known": {"name": None, "place": None, "visit": None},
+        },
+        {
+            "messages": ["Ismingiz nima, sizga qanday murojaat qilsam bo'ladi?"],
+            "known": {"name": None, "place": None, "visit": None},
+        },
+    )
+    answer = await _decide(model, "yo'q davolanmaganman")
+    assert answer is not None and answer.messages[0].startswith("Ismingiz")
+    assert "will come to the clinic" not in model.systems[1]  # name and place first
+    assert "their name (step 4)" in model.systems[1]
+
+
+def test_the_rules_invite_to_the_clinic_and_offer_online_only_when_asked() -> None:
+    rules, services = agent.load_profile("sultonbek")
+    assert "Invite to the clinic" in rules and "Online only when the patient brings it up" in rules
+    assert "Klinikaga kelasizmi yoki" not in rules  # the old either-or question is gone
+    assert "Uzoqda bo'lsangiz" not in rules
+
+
+async def test_the_clinic_invitation_counts_without_a_question_mark() -> None:
+    """2026-12-06, real model: "Qachon borsam bo'ladi? Sardor" -> the invitation
+    first, "Sardor, qayerdansiz?" in the next bubble."""
+    model = Scripted(
+        {
+            "messages": [
+                "Doktor ko'rigiga klinikaga kelishingizni tavsiya qilamiz.",
+                "Sardor, qayerdansiz?",
+            ],
+            "known": {"name": "Sardor", "place": None, "visit": None},
+        },
+        {
+            "messages": ["Bo'sh vaqtlar bor.", "Sardor, qayerdansiz?"],
+            "known": {"name": "Sardor", "place": None, "visit": None},
+        },
+    )
+    answer = await _decide(model, "Qachon borsam bo'ladi? Sardor")
+    assert answer is not None and answer.messages == ["Bo'sh vaqtlar bor.", "Sardor, qayerdansiz?"]
+
+
+async def test_an_answer_to_the_patients_own_online_question_is_not_an_offer() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Ha, doktor bilan video qo'ng'iroq orqali onlayn maslahat ham bor.",
+                "Ismingiz nima, sizga qanday murojaat qilsam bo'ladi?",
+            ],
+            "known": {"name": None, "place": None, "visit": None},
+        }
+    )
+    answer = await _decide(model, "onlayn bormi?")
+    assert answer is not None and len(model.systems) == 1
+
+
+async def test_a_greeting_is_answered_with_va_alaykum_assalom() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Assalomu alaykum. Men doktor Sultonbekning administratoriman, ismim D.",
+                "Sizga qanday yordam bera olamiz?",
+            ]
+        }
+    )
+    answer = await _decide(model, "assalomu alekum", first=True)
+    assert answer is not None and answer.messages[0] == (
+        "Va alaykum assalom. Men doktor Sultonbekning administratoriman, ismim D."
+    )
