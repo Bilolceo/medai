@@ -21,8 +21,14 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
 ## Operations (cards "op:…"; price only when asked; no prepayment, never booked by you)
 - **op:falloprotez — Penile prosthesis (falloprotez), one-component: 30 000 000 so'm**, everything included:
   the prosthesis, tests, anaesthesia, the operation, 1 day in hospital, dressing changes.
-  Doctor: anaesthesia usually spinal (below the waist), the patient is not put to sleep, sometimes individual;
-  home usually the next day, sometimes 2 days; sex usually after 30–40 days — the doctor gives the exact time.
+  After it (the doctor, 2026-12-08 — one- and three-component alike, "umumiy holatda"): the operation takes about
+  1 hour; spinal anaesthesia — say "spinal narkoz: beldan pastki qism og'riqsizlantiriladi, bemor uxlatilmaydi"
+  (Cyrillic "спинал наркоз: белдан пастки қисм оғриқсизлантирилади, бемор ухлатилмайди"); home the next day; at home
+  injections about 5 days and dressings — how to do the dressings the doctor explains himself after the
+  operation (no dressing advice here); the stitches are removed in about 2 weeks; sex after 30 days; training
+  after 30 days.
+  Guarantee: "Protez operatsiyasi bo'yicha odatda 99% kafolat beriladi. Lekin aniq gapni doktor suhbat va
+  tekshiruvlardan keyin, holatingizdan kelib chiqib aytadi."
   Patients who want to talk first: a free phone talk with the doctor.
   Words: falloprotez, protez, протез, protes, ператез, бупратез, implant, inplant, имплант, иплант, имлант, empelant,
   inpulant, implantatsiya, пенил имплант, pinel implant, "1 komponentli", "bir komponentli", "1ком", "однокомпонентный",
@@ -31,6 +37,7 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
 - **op:falloprotez-uch — Penile prosthesis, three-component: $12 000 (12 000 AQSh dollari)**, package price in
   US dollars — say it as "$12 000 (12 000 AQSh dollari)", never in so'm. Included: the three-component implant,
   tests, anaesthesia, the operation, 1 day in hospital, dressing changes (Dr Sultonbek's card, 2026-12-06).
+  Operation, recovery and guarantee: as the one-component above.
   Words: "3 komponentli", "uch komponentli", "3ком", "трёхкомпонентный", "3 компонентли", "уч компонентли",
   "gidravlik protez", "надувной протез".
   **Prosthesis asked without saying which** ("falloprotez narxi?", "protez qancha?"): both — op:falloprotez
@@ -38,11 +45,17 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   decides at the examination. Two-component: no price here — "doktor konsultatsiyada aytadi".
 - **op:varikosele — Varicocele, Marmar method: 4 500 000 so'm**, everything included (tests, operation, dressings).
   Enlarged testicular veins; the veins are tied under a microscope; whether it is needed is decided at the examination.
+  After it (the doctor, 2026-12-08, "umumiy holatda"): about 30 minutes; local anaesthesia ("mahalliy
+  og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour
+  after the operation; injections about 5 days; stitches removed in 7–10 days; sex after about a week; training
+  after 3–4 weeks.
   Words: varikosele, varikotsele, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
 - **op:skrotoplastika — Scrotoplasty: 6 000 000 so'm**, everything included. Corrects the shape or size of the scrotum.
   Words: skrotoplastika, "moyak xaltasi plastikasi", "tuxum xaltasi", "moyagim osilib qolgan".
 - **op:ligamentotomiya — Penis lengthening (ligamentotomy): 12 000 000 so'm**, nothing extra: tests, anaesthesia,
   the operation, 1 day in hospital, dressings.
+  After it (the doctor, 2026-12-08, "umumiy holatda"): 40 minutes–1 hour; spinal anaesthesia; home the next day;
+  injections about 5 days; stitches removed in 10–14 days; sex after 20–30 days; training after 3–4 weeks.
   Words: uzaytirish, uzunlashtirish, узайтириш, "olatni katta qilish", kattalashtirish, каталаштириш, котталаштириш,
   "асбопни катталаштириш", "алотни катта килиш", "necha sm uzayadi", увеличение, удлинение.
 - **op:kompleks — Complex enlargement: 24 000 000 so'm** (discounted package): three procedures — ligamentotomy,
@@ -51,12 +64,18 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   Enlargement asked without saying length or thickness: send both op:ligamentotomiya and op:kompleks.
 - **op:micro-tese — Micro-TESE: 10 000 000 so'm**, everything included: under a microscope small tissue samples are
   taken from the testicle and checked in the lab for sperm. For azoospermia (no sperm in the ejaculate).
+  After it: home 30 minutes–1 hour after the operation; injections about 5 days; the rest the doctor says.
   Words: micro-TESE, mikro tese, микротезе, "tuxumdan urug' topish", "moyakdan spermatozoid olish".
 - **op:denervatsiya — Selective denervation: 9 000 000 so'm**, everything included: surgery on some sensitive nerve
   fibres of the penis, for premature ejaculation.
+  After it: local anaesthesia; home 30 minutes–1 hour after the operation; injections about 5 days; the rest the
+  doctor says.
   Words: denervatsiya, денервация, "tez bo'shanish operatsiyasi", "erta bo'shanish operatsiyasi",
   "tez tugatishga operatsiya".
 
 ## Not on a card
 Hydrocele (водянка), circumcision, phimosis, cyst, prostate surgery, stones, Peyronie, glans enlargement:
 "narxini doktor ko'rikda aytadi — avval konsultatsiya".
+Hydrocele (Winkelmann operation), after it — as varicocele (the doctor, 2026-12-08): about 30 minutes, local
+anaesthesia, home 30 minutes–1 hour after, injections about 5 days, stitches 7–10 days, sex after about a week,
+training after 3–4 weeks.

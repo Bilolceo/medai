@@ -426,7 +426,13 @@ SCENARIOS.update(
                     {"must_not": r"(?i)klinikaga kel|video qo"},
                 ),
                 ("Ayub", {"must_not": r"(?i)klinikaga kel|video qo|\d{1,2}:\d{2}"}),
-                ("gulistondan", {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video"}),
+                (
+                    "gulistondan",
+                    {
+                        "must": r"(?i)klinika",
+                        "must_not": r"(?i)video|onlayn (?:konsultatsiya|maslahat)|\d{1,2}:\d{2}",
+                    },
+                ),
             ],
         ),
         "T13": (
@@ -489,16 +495,19 @@ SCENARIOS.update(
             ],
         ),
         "T19": (
-            "12-06: viloyatdan — avval klinikaga taklif, onlayn faqat kela olmasa",
+            "12-08: viloyatdan — avval klinika, onlayn ham borligi aytiladi; vaqt yo'q",
             [
                 "Assalomu alaykum",
-                "ereksiya muammosi bor",
+                "ereksiya muammosi bor, 38 yoshman",
                 "yarim yildan beri",
                 "yo'q davolanmaganman",
                 "Jasur",
                 (
                     "Samarqanddan",
-                    {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video|\d{1,2}:\d{2}"},
+                    {
+                        "must": r"(?i)klinika.*(onlayn|video)|(onlayn|video).*klinika",
+                        "must_not": r"\d{1,2}:\d{2}",
+                    },
                 ),
                 ("uzoq-da, kela olmayman", {"must": r"(?i)onlayn|video"}),
             ],
@@ -511,6 +520,96 @@ SCENARIOS.update(
                 "Akmal",
                 ("Toshkentdan", {"must": r"(?i)klinika", "must_not": r"(?i)onlayn|video"}),
                 ("onlayn bo'ladimi?", {"must": r"(?i)onlayn|video"}),
+            ],
+        ),
+        "T21": (
+            "12-08: 8 yoshli bola — 'ha, ko'ramiz' emas",
+            [
+                (
+                    "8yosh bollarnem ko'rasizmi?",
+                    {"must": r"10 yosh", "must_not": r"(?i)ha, ko.ramiz"},
+                )
+            ],
+        ),
+        "T22": (
+            "12-08: shikoyatga darrov 'qabulda tushuntiradi' emas; yosh so'raladi",
+            [
+                "ассалому алекум",
+                (
+                    "асбоб яхши ишламебди",
+                    {"must": r"(?i)ёш|қачондан", "must_not": r"(?i)қабулда доктор|даволанади"},
+                ),
+            ],
+        ),
+        "T23": (
+            "12-08: kechki qimmat -> kunduzgi; kunduzgi ham qimmat -> 'imkoniyat bo'lganda'",
+            [
+                "Assalomu alaykum",
+                "ereksiya yo'q, 40 yoshman, 1 yildan beri, davolanmaganman",
+                "Bahrom",
+                "Xorazmdan",
+                "uzoq, ishdan javob olishim qiyin, onlayn bo'ladimi",
+                "kechqurun",
+                "21:00",
+                (
+                    "qimmat ekan, menga to'g'ri kelmadi",
+                    {"must": r"330 000|kunduzgi", "must_not": r"(?i)raqam"},
+                ),
+                ("kunduzgisi ham qimmat", {"must": r"(?i)imkon", "must_not": r"(?i)raqam|karta"}),
+            ],
+        ),
+        "T24": (
+            "12-08: natijalar/rasmlar so'ralsa — Telegram kanal",
+            [
+                "Assalomu alaykum",
+                (
+                    "qilgan operatsiyalaringiz natijalarini ko'rsam bo'ladimi?",
+                    {"must": r"t\.me/sultonbekdr", "must_not": r"(?i)yubora olmaymiz"},
+                ),
+            ],
+        ),
+        "T25": (
+            "12-08: protez — davomiyligi, tiklanish, kafolat",
+            [
+                "Assalomu alaykum",
+                (
+                    "protez operatsiyasi qancha davom etadi, qachon jinsiy aloqa qilsa bo'ladi?",
+                    {"must": r"(?i)(1|bir) soat.*30 kun|30 kun.*(1|bir) soat"},
+                ),
+                ("kafolat bormi?", {"must": r"99"}),
+            ],
+        ),
+        "T26": (
+            "12-08: bola, viloyat — avval klinika shart; kela olmasa onlayn",
+            [
+                "Assalomu alaykum",
+                (
+                    "o'g'lim 12 yoshda, ortiqcha vazni bor",
+                    {"must": r"(?i)tug.ilgan|semir", "must_not": r"(?i)qachondan beri"},
+                ),
+                "tug'ilgandan beri, doktorga ko'rsatmaganmiz",
+                "Dilshod",
+                (
+                    "Namangandan",
+                    {"must": r"(?i)klinika.*(albatta|shart|o.zi)", "must_not": r"\d{1,2}:\d{2}"},
+                ),
+                ("uzoq, kela olmaymiz", {"must": r"(?i)onlayn|video"}),
+            ],
+        ),
+        "T27": (
+            "12-08: karta berilgach har savolda to'lov so'ralmaydi",
+            [
+                "Assalomu alaykum",
+                "tez bo'shanish bor, 35 yoshman, 1 yildan beri, davolanmaganman",
+                "Akmal",
+                "Toshkentdan",
+                "ha kelaman",
+                "ertaga 09:00",
+                ("yana bitta savolim bor edi", {"must_not": r"(?i)to.lov|chek"}),
+                (
+                    "protez qo'yish operatsiyasi qancha davom etadi?",
+                    {"must_not": r"(?i)to.lov qildingizmi|chek"},
+                ),
             ],
         ),
         "N26": (

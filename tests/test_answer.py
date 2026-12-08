@@ -967,3 +967,22 @@ async def test_a_number_that_is_not_the_clinics_never_leaves(
         tenant_settings={"clinic_phone_numbers": "+998 99 899 62 83, +998 70 310 40 40"},
     )
     assert result == "Bo'lmasa shu raqamga qo'ng'iroq qiling: +998 99 899 62 83."
+
+
+async def test_an_agent_reply_that_comes_back_empty_is_asked_once_more(
+    db_session: AsyncSession,
+    seed: Seed,
+    as_tenant: Callable[[UUID], AbstractContextManager[None]],
+) -> None:
+    """2026-12-09: an emptied agent reply went to the scripted flow ("Shu
+    vaqtda kelishingiz mumkin"). The model is asked again first."""
+    reply, llm = await _ask(
+        db_session,
+        seed,
+        as_tenant,
+        "moyagimda og'riq bor",
+        reply=["not json", "still not json", '{"messages": ["Yoshingiz nechada?"]}'],
+        tenant_settings={"agent_profile": "sultonbek"},
+    )
+    assert "Yoshingiz nechada?" in reply
+    assert len(llm.calls) == 3

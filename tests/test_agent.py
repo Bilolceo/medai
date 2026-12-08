@@ -372,6 +372,23 @@ async def test_a_known_question_asked_twice_is_cut_out() -> None:
     model = Scripted(
         {"messages": ["Tushunarli. Qayerdansiz?"]},
         {"messages": ["Yaxshi. Qayerdansiz?"]},
+        # The cut left "Tushunarli." and no next step: written once more.
+        {"messages": ["Tushunarli. Jizzax yaqin.", "Doktor ko'rigiga kela olasizmi?"]},
+    )
+    answer = await _decide(model, "ha", history)
+    assert answer is not None
+    assert answer.messages == ["Tushunarli. Jizzax yaqin.", "Doktor ko'rigiga kela olasizmi?"]
+
+
+async def test_the_cut_reply_stays_when_the_last_try_asks_it_again_too() -> None:
+    history = [
+        {"role": "assistant", "content": "Ayub, qayerdansiz?"},
+        {"role": "user", "content": "jizzahdan"},
+    ]
+    model = Scripted(
+        {"messages": ["Tushunarli. Qayerdansiz?"]},
+        {"messages": ["Yaxshi. Qayerdansiz?"]},
+        {"messages": ["Mayli. Qayerdansiz?"]},
     )
     answer = await _decide(model, "ha", history)
     assert answer is not None and answer.messages == ["Tushunarli."]
@@ -595,7 +612,8 @@ async def test_the_clinic_invitation_waits_for_the_name_and_the_place() -> None:
 
 def test_the_rules_invite_to_the_clinic_and_offer_online_only_when_asked() -> None:
     rules, services = agent.load_profile("sultonbek")
-    assert "Invite to the clinic" in rules and "Online only when the patient brings it up" in rules
+    assert "Invite to the clinic" in rules
+    assert "Online for a Tashkent patient only when they bring it up" in rules
     assert "Klinikaga kelasizmi yoki" not in rules  # the old either-or question is gone
     assert "Uzoqda bo'lsangiz" not in rules
 
@@ -646,4 +664,229 @@ async def test_a_greeting_is_answered_with_va_alaykum_assalom() -> None:
     answer = await _decide(model, "assalomu alekum", first=True)
     assert answer is not None and answer.messages[0] == (
         "Va alaykum assalom. Men doktor Sultonbekning administratoriman, ismim D."
+    )
+
+
+# The doctor's notes on Humoyun's test chats, 2026-12-08.
+
+
+async def test_half_an_introduction_is_completed_in_its_alphabet() -> None:
+    model = Scripted(
+        {"messages": ["Ва алайкум ассалом. Исмим D.", "Қандай масала бўйича ёздингиз?"]}
+    )
+    answer = await _decide(model, "ассалому алекум", script="uz-cyrl")
+    assert answer is not None and answer.messages[0] == (
+        "Ва алайкум ассалом. Мен доктор Султонбекнинг администраториман, исмим D."
+    )
+
+
+async def test_a_whole_introduction_is_left_as_it_is() -> None:
+    line = "Va alaykum assalom. Men doktor Sultonbekning administratoriman, ismim D."
+    answer = await _decide(
+        Scripted({"messages": [line, "Sizga qanday yordam bera olamiz?"]}), "salom"
+    )
+    assert answer is not None and answer.messages[0] == line
+
+
+async def test_no_talk_of_the_visit_as_the_answer_to_the_complaint() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Тушунарли. Бундай ҳолатлар докторда даволанади, қабулда доктор ҳаммасини батафсил"
+                " тушунтиради.",
+                "Ёшингиз нечада?",
+            ],
+            "known": {"name": None, "place": None, "visit": None},
+        }
+    )
+    answer = await _decide(model, "асбоб яхши ишламебди", script="uz-cyrl")
+    assert answer is not None and answer.messages == ["Ёшингиз нечада?"]
+
+
+async def test_the_reassurance_stays_once_the_place_is_known() -> None:
+    line = (
+        "Tushunarli. Bunday holatlar doktorda davolanadi,"
+        " qabulda doktor hammasini batafsil tushuntiradi."
+    )
+    model = Scripted(
+        {
+            "messages": [
+                line,
+                "Doktor ko'rigiga klinikaga kelishingizni tavsiya qilamiz. Kela olasizmi?",
+            ],
+            "known": {"name": "Bahrom", "place": "Xorazm", "visit": None},
+        }
+    )
+    answer = await _decide(model, "Xorazmdan")
+    assert answer is not None and answer.messages[0] == line
+
+
+_CARD_GIVEN = [
+    {"role": "user", "content": "10:00"},
+    {
+        "role": "assistant",
+        "content": "Yaxshi, bugun 10:00 ga onlayn konsultatsiyaga yozib qo'yishim mumkin.\n\n"
+        "To'lov uchun karta: 9860 1501 1048 3446 (Sultonbek Norkuziev)\n\n"
+        "To'lab, chek rasmini va telefon raqamingizni yuborsangiz,"
+        " sizni bugun 10:00 ga yozib qo'yaman.",
+    },
+]
+
+
+async def test_a_new_question_after_the_card_is_not_met_with_the_payment() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "48 yoshda bunga stress yoki qon aylanishi sabab bo'lishi mumkin.",
+                "To'lov qildingizmi?",
+            ]
+        }
+    )
+    answer = await _decide(model, "uzim 48 yoshman asbob yaxshi turmebdi", history=_CARD_GIVEN)
+    assert answer is not None and answer.messages == [
+        "48 yoshda bunga stress yoki qon aylanishi sabab bo'lishi mumkin."
+    ]
+
+
+async def test_the_receipt_is_reminded_when_the_patient_is_done() -> None:
+    history = [
+        *_CARD_GIVEN,
+        {"role": "user", "content": "rasm?"},
+        {"role": "assistant", "content": "Bor."},
+    ]
+    line = "To'lov qilgach, chek rasmini yuborsangiz, bugun 10:00 ga yozib qo'yaman."
+    answer = await _decide(
+        Scripted({"messages": ["Sog' bo'ling!", line]}), "rahmat", history=history
+    )
+    assert answer is not None and answer.messages == ["Sog' bo'ling!", line]
+
+
+async def test_a_payment_question_still_gets_the_card() -> None:
+    line = "To'lov uchun karta: 9860 1501 1048 3446 (Sultonbek Norkuziev)"
+    answer = await _decide(
+        Scripted({"messages": [line, "Chekni yuborsangiz, yozib qo'yaman."]}),
+        "karta raqami qaysi?",
+        history=_CARD_GIVEN,
+    )
+    assert answer is not None and answer.messages[0] == line
+
+
+def test_the_rules_carry_the_doctors_notes_of_12_08() -> None:
+    rules, services = agent.load_profile("sultonbek")
+    assert "https://t.me/sultonbekdr" in rules and "rasm yubora olmaymiz" in rules
+    assert "Doktor bolalarni faqat 10 yoshdan boshlab qabul qiladi." in rules
+    assert "Yoshingiz nechada?" in rules and "birinchi ko'rik klinikada bo'lishi kerak" in rules
+    assert "99% kafolat" in services and "3–4 weeks" in services
+
+
+async def test_the_booked_time_repeated_is_still_a_nag() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Qabulda doktor protezning turi va ko'rinishini tushuntiradi.",
+                "10:00 ga yozish uchun chekni yuborasizmi?",
+            ]
+        }
+    )
+    answer = await _decide(model, "protez rasmlarini ko'rsam bo'ladimi?", history=_CARD_GIVEN)
+    assert answer is not None and answer.messages == [
+        "Qabulda doktor protezning turi va ko'rinishini tushuntiradi."
+    ]
+
+
+async def test_another_answer_to_the_age_question_is_not_the_age() -> None:
+    history = [
+        {"role": "user", "content": "moyagimda og'riq bor"},
+        {"role": "assistant", "content": "Tushunarli.\n\nYoshingiz nechada?"},
+        {"role": "user", "content": "bir oydan beri"},
+        {"role": "assistant", "content": "Bir oydan beri ekan. Oldin davolanganmisiz?"},
+    ]
+    # Asked once, answered with something else: asking it once more is fine.
+    model = Scripted({"messages": ["Tushunarli. Yoshingiz nechada?"]})
+    answer = await _decide(model, "yo'q davolanmaganman", history=history)
+    assert answer is not None and answer.messages == ["Tushunarli. Yoshingiz nechada?"]
+    assert len(model.systems) == 1
+
+
+async def test_a_cut_that_leaves_no_question_is_written_again() -> None:
+    history = [
+        {"role": "user", "content": "og'riq bor"},
+        {"role": "assistant", "content": "Yoshingiz nechada?"},
+        {"role": "user", "content": "35"},
+    ]
+    model = Scripted(
+        {"messages": ["Tushunarli. Yoshingiz nechada?"]},
+        {"messages": ["Tushunarli. Yoshingiz nechada?"]},
+        {"messages": ["Tushunarli.", "Bu holat qachondan beri bor?"]},
+    )
+    answer = await _decide(model, "ha", history=history)
+    assert answer is not None and answer.messages == ["Tushunarli.", "Bu holat qachondan beri bor?"]
+    assert "told so far: age" in model.systems[-1]
+
+
+async def test_no_card_number_with_an_operations_price() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Selektiv denervatsiya narxi 9 000 000 so'm.\n"
+                "Karta: 9860 1501 1048 3446 (Sultonbek Norkuziev).",
+                "Operatsiya kerakligini doktor ko'rikda aniqlaydi. Yoshingiz nechada?",
+            ]
+        }
+    )
+    answer = await _decide(model, "denervatsiya nechpul")
+    assert answer is not None and not any("9860" in m for m in answer.messages)
+    assert answer.messages[0] == "Selektiv denervatsiya narxi 9 000 000 so'm."
+    assert answer.cards == ["op:denervatsiya"]
+
+
+async def test_a_question_asked_twice_without_an_answer_is_not_asked_a_third_time() -> None:
+    history = [
+        {"role": "user", "content": "tez bo'shanish bor, 1 yildan beri, davolanmaganman"},
+        {"role": "assistant", "content": "Tushunarli.\n\nYoshingiz nechada?"},
+        {"role": "user", "content": "Akmal"},
+        {"role": "assistant", "content": "Akmal, tushunarli. Necha yoshdasiz?"},
+    ]
+    model = Scripted(
+        {"messages": ["Toshkentdan ekansiz.", "Yoshingiz nechada?"]},
+        {"messages": ["Doktor ko'rigiga klinikaga kelishingizni tavsiya qilamiz. Kela olasizmi?"]},
+    )
+    answer = await _decide(model, "Toshkentdan", history=history)
+    assert answer is not None and answer.messages == [
+        "Doktor ko'rigiga klinikaga kelishingizni tavsiya qilamiz. Kela olasizmi?"
+    ]
+    assert "already asked twice without an answer (age)" in model.systems[1]
+
+
+async def test_tushunarli_once_per_reply() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Tushunarli. Sababi irsiy bo'lishi mumkin.",
+                "Tushunarli. Bunday holatlar doktorda ko'riladi.",
+                "Kela olasizmi?",
+            ],
+            "known": {"name": "Dilshod", "place": "Namangan", "visit": None},
+        }
+    )
+    answer = await _decide(model, "Namangandan")
+    assert answer is not None and answer.messages == [
+        "Tushunarli. Sababi irsiy bo'lishi mumkin.",
+        "Bunday holatlar doktorda ko'riladi.",
+        "Kela olasizmi?",
+    ]
+
+
+async def test_a_greeting_spelled_otherwise_is_not_said_twice() -> None:
+    model = Scripted(
+        {
+            "messages": [
+                "Ва алейкум ассалом. Мен доктор Султонбекнинг администраториман, исмим D.",
+                "Сизга қандай ёрдам бера оламиз?",
+            ]
+        }
+    )
+    answer = await _decide(model, "ассалому алекум", script="uz-cyrl", first=True)
+    assert answer is not None and answer.messages[0] == (
+        "Ва алайкум ассалом. Мен доктор Султонбекнинг администраториман, исмим D."
     )

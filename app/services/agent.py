@@ -308,9 +308,11 @@ _GREETING = {
     "uz-cyrl": ("Ва алайкум ассалом.", "Ассалому алайкум."),
     "ru": ("Здравствуйте.", "Здравствуйте."),
 }
+# Spelled the many ways people (and the model) write it: "Ва алейкум
+# ассалом" went unrecognised and got a second greeting in front (2026-12-09).
 _SAID_GREETING = re.compile(
-    r"(?i)^\s*(?:va alaykum assalom|assalomu alaykum|ва алайкум ассалом|ассалому алайкум"
-    r"|здравствуйте)[^.!?]*[.!?]\s*"
+    r"(?i)^\s*(?:va\s+a?l[ae]y?[ck]um\s+as+alom|as+alomu?\s+a?l[ae]y?[ck]um"
+    r"|ва\s+ал[аеэ]й?кум\s+ас+алом|ас+алому?\s+ал[аеэ]й?кум|здравствуйте)[^.!?]*[.!?]\s*"
 )
 
 
@@ -351,6 +353,116 @@ def _with_introduction(
         answer.messages.insert(0, f"{hello} {intro}")
 
 
+# Half an introduction: "Ва алайкум ассалом. Исмим D." (2026-12-07, the
+# doctor: "мен доктор Султонбекнинг администраториман" was left out).
+_HALF_INTRO = re.compile(r"(?i)(?<!, )\b(?:ismim|исмим|меня зовут) D\b\.?")
+
+
+def _complete_introduction(answer: "Answer", profile: str) -> None:
+    """ "Ismim D." alone is the introduction cut in half: the whole sentence
+    of the rules goes in its place, in that bubble's alphabet."""
+    for i, message in enumerate(answer.messages):
+        if not _HALF_INTRO.search(message) or _INTRODUCED.search(message):
+            continue
+        alphabet = language.clear_script(message) or "uz-latn"
+        intro = introduction(profile, alphabet if alphabet in _INTRO_IN_RULES else "uz-latn")
+        if intro is not None:
+            found = _HALF_INTRO.search(message)
+            assert found is not None
+            answer.messages[i] = message[: found.start()] + intro + message[found.end() :]
+
+
+# Step 6, "Bunday holatlar doktorda davolanadi, qabulda doktor hammasini
+# batafsil tushuntiradi": after the name and the place, never as the answer
+# to the complaint (2026-12-08, the doctor: "birdan qabul haqida gap ochib
+# yubormaslik kerak").
+_REASSURE = re.compile(
+    r"(?i)(?:bunday|бундай) (?:holat|ҳолат|холат)\w* (?:doktorda|докторда)"
+    r"|(?:qabulda|қабулда) doktor hammasini|қабулда доктор ҳаммасини"
+)
+
+
+def _drop_early_reassurance(answer: "Answer") -> None:
+    if answer.known is None or answer.known.get("place"):
+        return
+    kept = []
+    for message in answer.messages:
+        sentences = re.split(r"(?<=[.!?])\s+", message)
+        if not any(_REASSURE.search(x) for x in sentences):
+            kept.append(message)
+            continue
+        rest = [x for x in sentences if not _REASSURE.search(x)]
+        # "Tushunarli." left alone is nothing to send.
+        if rest and not all(
+            re.fullmatch(r"(?i)\W*(?:tushunarli|тушунарли|понятно)\W*", x) for x in rest
+        ):
+            kept.append(" ".join(rest))
+    if kept:
+        answer.messages = kept
+
+
+# "To'lov qildingizmi?" / "chekni yuborasizmi?" -- after the card was given,
+# asked again with every new question (2026-12-08, the doctor: patients leave).
+_ASKS_PAYMENT = re.compile(
+    r"(?i)to.lov qildingizmi|тўлов қилдингизми|to.lov qilgach|тўлов қилгач|оплатили"
+    r"|\bchek\w*[^.!?]{0,50}yubor|\bчек\w*[^.!?]{0,50}юбор|\bчек[^.!?]{0,30}отправ"
+)
+_DONE = re.compile(
+    r"(?i)^\W*(?:rahmat|raxmat|раҳмат|рахмат|спасибо|tushunarli|тушунарли|понятно|bo.ldi|бўлди|булди"
+    r"|xo.p|хо.?п|ok|ок|okay|mayli|майли|yaxshi|яхши|ладно|хорошо)\W*$"
+)
+_ABOUT_PAYMENT = re.compile(r"(?i)to.la|тўла|тула|chek|чек|karta|карта|оплат|перев|pul o.tkaz")
+
+
+def _drop_payment_nag(answer: "Answer", own: Sequence[str], user_message: str) -> None:
+    """After the card: whatever else the patient writes is answered without
+    the payment asked again each time. The reminder is for when they are done
+    ("rahmat", "xo'p", an emoji)."""
+    if not any(_CARD_NUMBER.search(t) for t in own) or _ABOUT_PAYMENT.search(user_message):
+        return
+    earlier = {t.group(0) for turn in own for t in _A_TIME.finditer(turn)}
+    new_time = {t.group(0) for m in answer.messages for t in _A_TIME.finditer(m)} - earlier
+    if answer.lead is not None or new_time:
+        return  # a new time or the booking itself: its card and receipt stay
+    if _DONE.match(user_message) or not re.search(r"\w", user_message):
+        return
+    kept = []
+    for message in answer.messages:
+        if _CARD_NUMBER.search(message) and not _ASKS_PAYMENT.search(message):
+            continue  # the card line alone, with the payment ask gone
+        sentences = re.split(r"(?<=[.!?])\s+", message)
+        rest = " ".join(x for x in sentences if not _ASKS_PAYMENT.search(x)).strip()
+        if rest and not _CARD_NUMBER.search(rest):
+            kept.append(rest)
+    if kept:
+        answer.messages = kept
+
+
+def _no_card_number_with_operation(answer: "Answer", user_message: str) -> None:
+    """The payment card goes with a consultation booking only: no operation
+    is prepaid or booked here (2026-12-09: "Микротезе нечпул" got the price
+    and "Карта: 9860 …"). Kept when the patient asks how to pay, or the reply
+    books a time."""
+    if not any(c.startswith("op:") for c in answer.cards):
+        return
+    text = " ".join(answer.messages)
+    if _ABOUT_PAYMENT.search(user_message) or answer.lead is not None or _A_TIME.search(text):
+        return
+    kept = []
+    for message in answer.messages:
+        if not _CARD_NUMBER.search(message):
+            kept.append(message)
+            continue
+        lines = [
+            " ".join(x for x in re.split(r"(?<=[.!?])\s+", line) if not _CARD_NUMBER.search(x))
+            for line in message.split("\n")
+        ]
+        rest = "\n".join(x for x in lines if x.strip()).strip()
+        if rest:
+            kept.append(rest)
+    answer.messages = kept or answer.messages
+
+
 def _with_card(answer: "Answer", profile: str, own: Sequence[str], script: str | None) -> None:
     """A receipt asked for with no card to pay to: the card line is put in.
     2026-11-22: the second booking said "to'lab, chek yuboring" without the
@@ -389,26 +501,83 @@ def _repeats(answer: "Answer", own: Sequence[str], asked_again: bool = False) ->
 # Ayub had given ten minutes before was asked again).
 _INTAKE = {
     "name": re.compile(r"(?i)ismingiz|исмингиз|как вас зовут|ваше имя"),
-    "place": re.compile(r"(?i)qayerdansiz|қаердансиз|қаерликсиз|откуда вы"),
-    "since": re.compile(r"(?i)qachondan beri|қачондан бери|как давно"),
-    "treated": re.compile(r"(?i)davolanganmisiz|даволанганмисиз|лечились"),
+    "place": re.compile(
+        r"(?i)qayerdansiz|qayerliksiz|qaysi (?:shahar|viloyat)dan|qayerda yashaysiz"
+        r"|қаердансиз|қаерликсиз|қайси (?:шаҳар|вилоят)дан|қаерда яшайсиз|откуда вы|где вы живёте"
+    ),
+    "since": re.compile(
+        r"(?i)qachondan beri|qancha vaqtdan beri|қачондан бери|қанча вақтдан бери|как давно"
+    ),
+    "treated": re.compile(
+        r"(?i)davolanganmisiz|ko.rsatganmisiz|ko.ringanmisiz|даволанганмисиз|кўрсатганмисиз"
+        r"|кўринганмисиз|лечились"
+    ),
+    "age": re.compile(
+        r"(?i)yoshingiz necha|necha yosh(?:da)?siz|ёшингиз неча|неча ёш(?:да)?сиз|сколько вам лет"
+    ),
 }
 
 
-def _asked_again(answer: "Answer", history: Sequence[ChatMessage] | None) -> list[str]:
+# What an answer to an anamnesis question looks like. "bir oydan beri" in
+# reply to "Yoshingiz nechada?" is not the age (2026-12-09: the age was taken
+# as told, the model was told so and dropped the question). Name, place and
+# "treated before": any reply counts.
+_LOOKS_ANSWERED = {
+    "age": re.compile(r"(?i)\d|yosh|ёш|лет|год"),
+    "since": re.compile(
+        r"(?i)\d|beri\b|бери\b|oy\b|oydan|kun|yil|hafta|ой\b|ойдан|кун|йил|ҳафта|хафта"
+        r"|tug.il|туғил|тугил|doim|доим|bolalik|болалик|yaqinda|яқинда|ancha|анча|ko.pdan|кўпдан"
+        r"|недел|месяц|год|лет|давно|недавно|bilmayman|билмайман|esim|эсим"
+    ),
+}
+
+
+def _asked_again(
+    answer: "Answer", history: Sequence[ChatMessage] | None, user_message: str = ""
+) -> list[str]:
     """Intake questions in the answer that the bot asked earlier and the
-    patient has answered since."""
+    patient has answered since (the message being answered now is not
+    counted: "narxi qancha?" after "Ismingiz nima?" gets the price and the
+    name asked again)."""
+    said = " ".join(answer.messages)
+    done = _answered(history) | _skipped(history, user_message)
+    return [k for k in _INTAKE if k in done and _INTAKE[k].search(said)]
+
+
+def _asks(history: Sequence[ChatMessage] | None) -> list[tuple[str, list[str]]]:
+    """Each intake question the bot asked, with the patient's replies after it."""
     turns = list(history or [])
-    answered = set()
+    found = []
     for i, turn in enumerate(turns):
         if turn.get("role") != "assistant":
             continue
-        replied = any(t.get("role") == "user" for t in turns[i + 1 :])
-        for key, pattern in _INTAKE.items():
-            if replied and pattern.search(str(turn["content"])):
-                answered.add(key)
-    said = " ".join(answer.messages)
-    return [k for k in answered if _INTAKE[k].search(said)]
+        later = [str(t["content"]) for t in turns[i + 1 :] if t.get("role") == "user"]
+        later = [t for t in later if t.strip()]
+        if later:
+            found += [(k, later) for k, p in _INTAKE.items() if p.search(str(turn["content"]))]
+    return found
+
+
+def _answered(history: Sequence[ChatMessage] | None) -> set[str]:
+    """The intake questions the bot asked and the patient answered."""
+    answered = set()
+    for key, later in _asks(history):
+        looks = _LOOKS_ANSWERED.get(key)
+        if looks is None or any(looks.search(t) for t in later):
+            answered.add(key)
+    return answered
+
+
+def _skipped(history: Sequence[ChatMessage] | None, user_message: str = "") -> set[str]:
+    """Asked twice, answered neither time -- the message being answered now
+    counts as the reply to the second ask: not asked a third time, the
+    conversation goes on without it (2026-12-09: the age asked four times
+    running, the patient never brought to the clinic invitation)."""
+    turns = [*(history or []), ChatMessage(role="user", content=user_message)]
+    counts: dict[str, int] = {}
+    for key, _ in _asks(turns):
+        counts[key] = counts.get(key, 0) + 1
+    return {k for k, n in counts.items() if n >= 2} - _answered(turns)
 
 
 def _drop_questions(message: str, keys: Sequence[str]) -> str:
@@ -425,8 +594,8 @@ _A_TIME = re.compile(r"(?<![–-])(?<![–-] )\b(?:[01]?\d|2[0-3])[:.][0-5]\d\b(
 # it ends in a question (2026-12-06: said before the place, the place asked
 # in the next bubble).
 _INVITE = re.compile(
-    r"(?i)klinikaga kel|ko.rig[ia]ga kel|ko.rikka kel|kela olasizmi"
-    r"|клиникага кел|кўриги?га кел|кўрикка кел|кела оласизми|в клинику|на осмотр"
+    r"(?i)klinika\w*ga kel|ko.rig[ia]ga kel|ko.rikka kel|kela olasizmi"
+    r"|клиника\w*га кел|кўриги?га кел|кўрикка кел|кела оласизми|в клинику|на осмотр"
 )
 # Step 7b and online: an offer when asked as a question -- an answer to the
 # patient's own "onlayn bormi?" is not.
@@ -496,15 +665,24 @@ def _step_problems(
     own: Sequence[str],
     asked_again: bool,
     no_times: bool,
+    user_message: str = "",
 ) -> dict[str, str]:
     """Everything wrong with the reply's place in the conversation, checked
     together: a known question asked again, a time before the place and the
     clinic/online choice, a line already said."""
     found: dict[str, str] = {}
-    asked = _asked_again(answer, history)
-    if asked:
+    asked = _asked_again(answer, history, user_message)
+    told = [k for k in asked if k in _answered(history)]
+    given_up = [k for k in asked if k not in told]
+    if told:
         found["asked_again"] = (
-            "It asks again what the patient already told (" + ", ".join(asked) + ")."
+            "It asks again what the patient already told (" + ", ".join(told) + ")."
+        )
+    if given_up:
+        found["asked_twice"] = (
+            "It asks again what you already asked twice without an answer ("
+            + ", ".join(given_up)
+            + "). Do not ask it again: go on to the next step without it."
         )
     missing = [] if no_times else _too_early(answer)
     if missing:
@@ -525,6 +703,59 @@ def _step_problems(
             " patient's new message as their answer and go on to the next step."
         )
     return found  # a part repeated is only cut out (below), no retry
+
+
+def _cut(
+    answer: "Answer",
+    history: Sequence[ChatMessage] | None,
+    own: Sequence[str],
+    asked_again: bool,
+    no_times: bool,
+    user_message: str = "",
+) -> None:
+    """Cut out of the reply what is still wrong after the review: a question
+    the patient already answered, a time before the patient chose to come, a
+    bubble already sent word for word."""
+    asked = _asked_again(answer, history, user_message)
+    if asked:
+        answer.messages = [m for m in (_drop_questions(m, asked) for m in answer.messages) if m]
+    if not no_times and "visit" in _too_early(answer):
+        untimed = [m for m in answer.messages if not _A_TIME.search(m)]
+        answer.messages = untimed or answer.messages
+    said = [] if asked_again else _said_before(answer, own)
+    if said and len(said) < len(answer.messages):
+        answer.messages = [m for m in answer.messages if m not in said]
+
+
+_ACKNOWLEDGED = re.compile(r"(?i)^\s*(?:tushunarli|тушунарли|понятно)\s*[.,!]?\s*")
+
+
+def _one_acknowledgement(answer: "Answer") -> None:
+    """ "Tushunarli." once per reply: the causes and the reassurance each
+    began with it, two bubbles running (2026-12-09, T26)."""
+    seen = False
+    for i, message in enumerate(answer.messages):
+        found = _ACKNOWLEDGED.match(message)
+        if found and seen:
+            rest = message[found.end() :].strip()
+            answer.messages[i] = rest[:1].upper() + rest[1:] if rest else ""
+        seen = seen or bool(found)
+    answer.messages = [m for m in answer.messages if m]
+
+
+def _hangs(answer: "Answer", was_asking: bool) -> bool:
+    """Nothing left, or a reply that asked a question and has none now and
+    no other next step (a time, the card, a lead)."""
+    if not answer.messages:
+        return True
+    text = " ".join(answer.messages)
+    return (
+        was_asking
+        and "?" not in text
+        and answer.lead is None
+        and not _A_TIME.search(text)
+        and not _CARD_NUMBER.search(text)
+    )
 
 
 def _echoes(answer: "Answer", message: str) -> bool:
@@ -610,7 +841,7 @@ async def decide(
     # One review of the conversation steps, one retry for all of it: a retry
     # that fixes one problem must not bring back another.
     no_times = is_emergency(user_message)
-    problems = _step_problems(answer, history, own, asked_again, no_times)
+    problems = _step_problems(answer, history, own, asked_again, no_times, user_message)
     if problems:
         logger.warning("agent_step_problems", extra={"problems": list(problems)})
         retry = parse(
@@ -625,19 +856,37 @@ async def decide(
             )
         )
         if retry is not None and len(
-            _step_problems(retry, history, own, asked_again, no_times)
+            _step_problems(retry, history, own, asked_again, no_times, user_message)
         ) < len(problems):
             answer = retry
     # What is still wrong is cut out, not sent.
-    asked = _asked_again(answer, history)
-    if asked:
-        answer.messages = [m for m in (_drop_questions(m, asked) for m in answer.messages) if m]
-    if not no_times and "visit" in _too_early(answer):
-        untimed = [m for m in answer.messages if not _A_TIME.search(m)]
-        answer.messages = untimed or answer.messages
-    said = [] if asked_again else _said_before(answer, own)
-    if said and len(said) < len(answer.messages):
-        answer.messages = [m for m in answer.messages if m not in said]
+    asking = any("?" in m for m in answer.messages)
+    _cut(answer, history, own, asked_again, no_times, user_message)
+    if _hangs(answer, asking):
+        # The cut took the reply's question (or all of it): a reply with no
+        # next step stops the conversation, and an empty one used to go to the
+        # old scripted flow (2026-12-09, T13: "Shu vaqtda kelishingiz mumkin").
+        logger.warning("agent_cut_left_no_question")
+        told = ", ".join(sorted(_answered(history))) or "nothing yet"
+        skipped = ", ".join(sorted(_skipped(history, user_message))) or "none"
+        again = parse(
+            await _ask(
+                provider,
+                system
+                + "\n\nYour draft asked again a question that is done (told so far: "
+                + told
+                + "; asked twice without an answer, not to be asked again: "
+                + skipped
+                + "). Answer the patient's new message and ask the next step still missing --"
+                " one question that is not done.",
+                conversation,
+            )
+        )
+        if again is not None:
+            asking_again = any("?" in m for m in again.messages)
+            _cut(again, history, own, asked_again, no_times, user_message)
+            if again.messages and (not answer.messages or not _hangs(again, asking_again)):
+                answer = again
     if not answer.messages:
         return None
 
@@ -661,6 +910,10 @@ async def decide(
             answer = again
     if not own:
         _with_introduction(answer, profile, user_message, script)
+    _complete_introduction(answer, profile)
+    _drop_early_reassurance(answer)
+    _one_acknowledgement(answer)
+    _drop_payment_nag(answer, own, user_message)
     if script == "ru":
         answer.messages = [re.sub(r"(?i)\bso['‘ʻ’`]m\b|\bсўм\b", "сум", m) for m in answer.messages]
     # "<Name>, qayerdansiz?": the rules' placeholder copied, not filled.
@@ -724,6 +977,7 @@ async def decide(
     )
     if not price_asked:
         answer.cards = [c for c in answer.cards if not c.startswith("op:")]
+    _no_card_number_with_operation(answer, user_message)
     # A lead only with a whole number: "+998 90 12" is asked again, not sent on.
     if answer.lead is not None:
         number = phone_check.read(answer.lead.get("phone", ""))
