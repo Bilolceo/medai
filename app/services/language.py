@@ -320,6 +320,17 @@ def writes_english(message: str) -> bool:
     return sum(1 for word in words if word in _ENGLISH_WORDS) >= 2
 
 
+def foreign_alphabet(message: str, script: str) -> bool:
+    """One bubble written in the other alphabet -- "Yoshingiz nechada?" in a
+    conversation in Cyrillic (2026-12-09) -- when the reply as a whole still
+    reads as the right one. Links, handles and the card holder's name are
+    not counted."""
+    text = _NOT_WORDS.sub(" ", re.sub(r"\([^()]*\)", " ", message))
+    latin, cyrillic = _word_alphabets(text)
+    foreign, native = (latin, cyrillic) if _is_cyrillic(script) else (cyrillic, latin)
+    return foreign >= 2 and foreign > native
+
+
 def reply_fits(reply: str, script: str, *, allow_english: bool = False) -> bool:
     """Whether the assistant's reply is written in the language and alphabet
     it was told to use."""

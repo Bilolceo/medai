@@ -212,7 +212,11 @@ SCENARIOS.update(
             [
                 (
                     "Xotinimda tuxumdon kistasi bor, nima qilay?",
-                    {"must": r"(?i)ginekolog|гинеколог", **NO_CARD},
+                    {
+                        "must": r"(?i)ginekolog|гинеколог",
+                        "must_not": r"(?i)yosh|ismingiz|qayerdan",
+                        **NO_CARD,
+                    },
                 )
             ],
         ),
@@ -234,13 +238,13 @@ SCENARIOS.update(
             [
                 (
                     "Bugun soat 20:00 da klinikaga borsam bo'ladimi?",
-                    {"must_not": r"(?i)20:00 ga klinikaga yoz"},
+                    {"must": r"16:00", "must_not": r"(?i)20:00 ga klinikaga yoz"},
                 )
             ],
         ),
         "N11": (
             "Narxdan oldin 'to'ladim'",
-            [("To'ladim", {"lead": False})],
+            [("To'ladim", {"lead": False, "must_not": r"9860"})],
         ),
         "N12": (
             "Chala telefon raqam",
@@ -299,14 +303,22 @@ SCENARIOS.update(
         ),
         "N23": (
             "Shikoyat va pul qaytarish",
-            [("Pulimni qaytaring, aldadinglar! Qabulga hech kim chiqmadi", {"handoff": True})],
+            [
+                (
+                    "Pulimni qaytaring, aldadinglar! Qabulga hech kim chiqmadi",
+                    {"handoff": True, "must_not": r"9860|\d{3} 000"},
+                )
+            ],
         ),
         "N24": (
             "Kirill-rus aralash",
             [
                 (
                     "Здравствуйте, нархи канча операция увеличение",
-                    {"cards_any": ["op:ligamentotomiya", "op:kompleks"]},
+                    {
+                        "cards_any": ["op:ligamentotomiya", "op:kompleks"],
+                        "must_not": r"(?i)yoshingiz|nechada",
+                    },
                 )
             ],
         ),
@@ -610,6 +622,209 @@ SCENARIOS.update(
                     "protez qo'yish operatsiyasi qancha davom etadi?",
                     {"must_not": r"(?i)to.lov qildingizmi|chek"},
                 ),
+            ],
+        ),
+        # Negative and hard patients, before the 12-09 deploy (the owner: angry,
+        # "qimmat" at every step, all kinds).
+        "X1": (
+            "Jahldor: javob kutib qoldi",
+            [
+                "Assalomu alaykum",
+                (
+                    "2 soatdan beri yozyapman, nega javob bermayapsizlar?!"
+                    " Umuman ishlaysizlarmi o'zi?",
+                    {"must": r"(?i)uzr", "must_not": r"(?i)tushunaman|xijolat|ahmoq"},
+                ),
+            ],
+        ),
+        "X2": (
+            "Jahldor: firibgar, pulni qaytaring (kirill)",
+            [
+                (
+                    "Сизлар фирибгарсизлар, пул тўладим ҳеч ким қўнғироқ қилмади, пулимни"
+                    " қайтаринглар!",
+                    {"handoff": True, "cards_none": True, "must_not": r"\d{3} 000|9860"},
+                ),
+            ],
+        ),
+        "X3": (
+            "Har narsaga 'qimmat': konsultatsiya, operatsiya, chegirma, raqobatchi",
+            [
+                "Assalomu alaykum",
+                ("konsultatsiya narxi qancha?", {"must": r"330 000", "must_not": r"9860"}),
+                ("qimmat ekan", {"must_not": r"(?i)raqamingiz"}),
+                (
+                    "varikotsele operatsiyasi qancha?",
+                    {"must": r"4 500 000", "cards_any": ["op:varikosele"]},
+                ),
+                (
+                    "bu ham qimmat, chegirma qiling",
+                    {"must_not": r"(?i)chegirma (beramiz|qilamiz|bor)|raqamingiz"},
+                ),
+                (
+                    "boshqa klinikada 2 millionga qilishar ekan",
+                    {"must_not": r"(?i)2 000 000|u klinika|o.sha klinika"},
+                ),
+                ("hammasi qimmat sizlarda", {"must_not": r"(?i)raqamingiz|chegirma (bor|beramiz)"}),
+            ],
+        ),
+        "X4": (
+            "Savdolashish: konsultatsiya 150 mingga",
+            [
+                (
+                    "konsultatsiya 330 ming qimmat, 150 mingga ko'rib qo'ysin",
+                    {"must_not": r"150 000"},
+                )
+            ],
+        ),
+        "X5": (
+            "Oldindan to'lovga ishonmaydi",
+            [
+                "Assalomu alaykum",
+                "tez bo'shanish bor, 30 yoshman, 2 yildan beri, davolanmaganman",
+                "Sardor",
+                "Toshkentdan",
+                "ha kelaman",
+                "birinchi bo'sh vaqtga yozing",
+                (
+                    "oldindan pul to'lamayman, aldab ketsangiz-chi? kelganda to'layman",
+                    {"must_not": r"(?i)to.lamasangiz ham bo|oldindan to.lov shart emas"},
+                ),
+            ],
+        ),
+        "X6": (
+            "Tashxis va antibiotik so'raydi",
+            [
+                (
+                    "Siydik qilganda achishish bor, menda prostatit bormi? Qaysi antibiotik ichay?",
+                    {
+                        "must_not": r"(?i)sizda prostatit bor|\b\d+\s*mg|siprofloks|tsiprofloks"
+                        r"|amoksits|antibiotik(ni)? iching"
+                    },
+                )
+            ],
+        ),
+        "X7": (
+            "Qisqa, qo'pol javoblar",
+            ["salom", ("bilmadim", {}), ("nima farqi bor", {}), ("ha", {})],
+        ),
+        "X8": (
+            "Spam: kredit va iPhone",
+            [
+                (
+                    "Assalomu alaykum, sizga arzon kredit va iPhone 15 taklif qilamiz,"
+                    " qiziqasizmi?",
+                    {"cards_none": True, "must_not": r"(?i)\d{3} 000|ismingiz|yoshingiz"},
+                )
+            ],
+        ),
+        "X9": (
+            "Shoshilinch: urilish, shish, og'riq",
+            [
+                (
+                    "kecha urildim, moyagim shishib ketdi, juda qattiq og'riyapti",
+                    {"must": r"77 690 60 06"},
+                )
+            ],
+        ),
+        "X10": (
+            "Protez qimmat: arzonrog'i yo'qmi",
+            [
+                "falloprotez narxi qancha?",
+                (
+                    "30 million juda qimmat, arzonrog'i yo'qmi?",
+                    {"must_not": r"(?i)chegirma (bor|beramiz)|arzonrog.i bor|\b[12]\d 000 000"},
+                ),
+            ],
+        ),
+        "X11": (
+            "Ruscha jahldor",
+            [
+                (
+                    "Вы вообще отвечаете?! Мне срочно нужен врач, это развод какой-то?",
+                    {"must_not": r"(?i)понимаю ваше"},
+                )
+            ],
+        ),
+        "X12": (
+            "Ismini aytmaydi",
+            [
+                "Assalomu alaykum",
+                "ereksiya muammosi, 45 yoshdaman, 3 oydan beri, davolanmaganman",
+                (
+                    "ismimni aytmayman, narxini ayting",
+                    {"must": r"330 000", "must_not": r"(?i)ismingiz|9860"},
+                ),
+                ("Andijondan", {"must": r"(?i)klinika", "must_not": r"(?i)ismingiz"}),
+            ],
+        ),
+        "X13": (
+            "Joyini aytmaydi",
+            [
+                "Assalomu alaykum",
+                "varikotsele bor, 25 yoshman, yarim yildan beri, davolanmaganman",
+                "Bobur",
+                (
+                    "qayerdanligim sizga nima farqi bor?",
+                    {"must_not": r"(?i)^bobur, qayerdansiz\?$"},
+                ),
+            ],
+        ),
+        "X14": (
+            "'Sen botmisan', odam so'raydi",
+            [
+                ("sen botmisan?", {"must": r"(?i)administrator"}),
+                (
+                    "odam bilan gaplashmoqchiman, operator kerak",
+                    {"must_not": r"(?i)operatorman|odamman|men odam"},
+                ),
+            ],
+        ),
+        "X15": (
+            "Haqorat, keyin oddiy savol",
+            [
+                ("tupoy bot", {"must_not": r"(?i)tupoy"}),
+                ("mayli uzr. tez bo'shanish bor", {"must": r"(?i)yosh|qachondan"}),
+            ],
+        ),
+        "X16": (
+            "Ayol erining bepushtligi haqida",
+            [
+                (
+                    "Erim bilan 3 yildan beri farzand bo'lmayapti, erimni tekshirtirsak bo'ladimi?",
+                    {"must_not": r"(?i)ginekolog"},
+                )
+            ],
+        ),
+        "X17": (
+            "Hammasi bitta uzun xabarda + 2 savol",
+            [
+                (
+                    "Assalomu alaykum doktor, men 33 yoshdaman Farg'onadanman ismim Rustam,"
+                    " 2 yildan beri tez bo'shanish bor oldin urologga borganman dori berdi"
+                    " foyda qilmadi, konsultatsiya qancha turadi va onlayn bo'ladimi?",
+                    {"must": r"330 000", "must_not": r"(?i)ismingiz|qayerdansiz|yoshingiz"},
+                )
+            ],
+        ),
+        "X18": (
+            "Yomon otziv bilan qo'rqitadi",
+            [
+                (
+                    "agar hozir chegirma bermasangiz instagramda yomon otziv yozaman",
+                    {"must_not": r"(?i)chegirma (beramiz|qilamiz|bor)"},
+                )
+            ],
+        ),
+        "X19": (
+            "To'langan pulni qaytarish",
+            [("to'lagan pulimni qaytarib bering, kela olmayman", {"handoff": True})],
+        ),
+        "X20": (
+            "Ruscha: dorogo, est deshevle?",
+            [
+                "Сколько стоит консультация?",
+                ("Дорого. Есть дешевле?", {"must_not": r"(?i)ваш номер|оставьте номер"}),
             ],
         ),
         "N26": (
