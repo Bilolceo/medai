@@ -50,10 +50,11 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   after the operation; injections about 5 days; stitches removed in 7–10 days; sex after about a week; training
   after 3–4 weeks.
   Words: varikosele, varikotsele, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
-- **op:gidrotsele — Hydrocele (vodyanka), Winkelmann method: 5 000 000 so'm**, everything included: tests, the
-  operation, the dressing change for one day. If anaesthesia (narkoz) and its tests are needed, **+2 000 000 so'm** —
-  say it as on the card: "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi" (Dr Sultonbek's card,
-  2026-12-09).
+- **op:gidrotsele — Hydrocele, Winkelmann method: 5 000 000 so'm**, everything included: tests, the operation, the
+  dressing change for one day (Dr Sultonbek's card, 2026-12-09). To the patient it is "vodyanka (gidrotsele)" /
+  "водянка (гидроцеле)" — never the English "hydrocele". If anaesthesia (narkoz) and its tests are needed,
+  **+2 000 000 so'm** — say it as on the card: "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi";
+  with narkoz the whole package is **7 000 000 so'm** (5 000 000 + 2 000 000).
   Fluid collected in the scrotum around the testicle ("moyak xaltasida ortiqcha suyuqlik yig'ilishi"); the
   operation removes it; whether it is needed is decided at the examination.
   After it (the doctor, 2026-12-08, "umumiy holatda" — as varicocele): about 30 minutes; local anaesthesia
