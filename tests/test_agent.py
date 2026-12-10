@@ -15,6 +15,11 @@ IMAGES = [
     {"topic": "op:falloprotez", "url": "https://x/fp.jpg", "title": "Falloprotez: narx va paket"},
     {"topic": "op:falloprotez-uch", "url": "https://x/fp3.jpg", "title": "3 komponentli implant"},
     {
+        "topic": "op:gidrotsele",
+        "url": "https://x/gt.jpg",
+        "title": "Gidrotsele (vodyanka) operatsiyasi: narx va paket",
+    },
+    {
         "topic": "op:denervatsiya",
         "url": "https://x/dn.jpg",
         "title": "Selektiv denervatsiya: narx va paket",
@@ -1186,3 +1191,22 @@ async def test_the_booked_time_is_said_once_per_reply() -> None:
         "Yaxshi, ertaga 10:00 ga klinikaga qabulga yozib qo'yishim mumkin."
         " Kunduzgi konsultatsiya narxi 330 000 so'm.",
     ]
+
+
+def test_the_hydrocele_card_has_its_price_and_the_anaesthesia_sum_is_no_card() -> None:
+    """2026-12-10, Dr Sultonbek's card: hydrocele 5 000 000 so'm, narkoz +2 000 000."""
+    prices = agent.card_prices("sultonbek")
+    assert prices[5_000_000] == "op:gidrotsele"
+    assert 2_000_000 not in prices
+
+
+async def test_the_hydrocele_price_is_allowed_and_brings_its_card() -> None:
+    said = (
+        "Vodyanka (gidrotsele) operatsiyasi narxi 5 000 000 so'm, barcha xarajatlar narx ichida. "
+        "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi."
+    )
+    model = Scripted({"messages": [said], "cards": []})
+    answer = await _decide(model, "Vodyanka operatsiyasi narxi qancha?")
+    assert answer is not None and answer.messages[0] == said
+    assert answer.cards == ["op:gidrotsele"]
+    assert len(model.systems) == 1

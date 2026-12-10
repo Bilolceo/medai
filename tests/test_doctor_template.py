@@ -10,6 +10,7 @@ import pytest
 from app.services import doctor_template
 from app.services.appointment import DEFAULT_SCHEDULE, schedule_from
 from app.services.doctor_template import TemplateError, build_settings
+from tests.test_scripted_flow import FACTS as INTAKE_FACTS
 
 FACTS: dict[str, Any] = json.loads(Path("data/doctor.example.json").read_text())
 
@@ -296,3 +297,27 @@ def test_the_intake_template_has_the_online_flow_only_when_the_clinic_gave_its_f
     assert not any(rule.startswith("Hech qanday narx") for rule in with_online["strict_rules"])
     assert "Yoshingiz nechada?" in with_online["assistant_examples"]
     assert "<<" not in json.dumps(with_online, ensure_ascii=False)
+
+
+def test_the_cards_added_later_survive_a_template_apply() -> None:
+    """2026-12-10: an apply rebuilds promo_images from the facts. The
+    three-component prosthesis (12-06) and hydrocele (12-10) cards are built
+    too, last, with the titles the patients' chats already carry."""
+    settings = build_settings(
+        "urolog-intake",
+        {
+            **INTAKE_FACTS,
+            "PROMO_OP_DENERVATSIYA_URL": "https://x/dn.jpg",
+            "PROMO_OP_FALLOPROTEZ_UCH_URL": "https://x/fp3.jpg",
+            "PROMO_OP_GIDROTSELE_URL": "https://x/gt.jpg",
+        },
+    )
+    assert [(c["topic"], c["title"], c["url"]) for c in settings["promo_images"][-3:]] == [
+        ("op:denervatsiya", "Selektiv denervatsiya: narx va paket", "https://x/dn.jpg"),
+        (
+            "op:falloprotez-uch",
+            "Falloprotez, 3 komponentli implant: narx va paket",
+            "https://x/fp3.jpg",
+        ),
+        ("op:gidrotsele", "Gidrotsele (vodyanka) operatsiyasi: narx va paket", "https://x/gt.jpg"),
+    ]

@@ -52,11 +52,11 @@ what they want now), then answer with JSON only, no other text:
 - "messages": 1-3 short messages, in the patient's language and alphabet. Never a sum,
   a phone number or a card number that SERVICES and the rules do not give.
 - "cards": the picture cards to send with this reply, by id: "day", "evening", "sport",
-  "op:falloprotez", "op:falloprotez-uch", "op:varikosele", "op:skrotoplastika",
-  "op:ligamentotomiya", "op:kompleks", "op:micro-tese", "op:denervatsiya". Only when the
-  rules say so (an operation's price asked; the consultation price after the time is agreed or when
-  asked). A card already sent (CARDS SENT below) is not sent again: say the price in
-  digits without it.
+  "op:falloprotez", "op:falloprotez-uch", "op:varikosele", "op:gidrotsele",
+  "op:skrotoplastika", "op:ligamentotomiya", "op:kompleks", "op:micro-tese",
+  "op:denervatsiya". Only when the rules say so (an operation's price asked; the
+  consultation price after the time is agreed or when asked). A card already sent
+  (CARDS SENT below) is not sent again: say the price in digits without it.
 - "lead": when the administrator must act, else null:
   {"phone": "<the patient's number as they wrote it>",
    "note": "<for the administrator, in Uzbek: what was agreed, e.g. ONLAYN

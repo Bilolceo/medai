@@ -327,6 +327,18 @@ def build_settings(template: str, doctor: Mapping[str, Any]) -> dict[str, Any]:
                 "op:denervatsiya",
                 "Selektiv denervatsiya: narx va paket",
             ),
+            # Added later, at the end of the list as they were added in prod;
+            # the titles are the ones the patients' chats already carry.
+            (
+                "PROMO_OP_FALLOPROTEZ_UCH_URL",
+                "op:falloprotez-uch",
+                "Falloprotez, 3 komponentli implant: narx va paket",
+            ),
+            (
+                "PROMO_OP_GIDROTSELE_URL",
+                "op:gidrotsele",
+                "Gidrotsele (vodyanka) operatsiyasi: narx va paket",
+            ),
         )
         if key in facts
     ]

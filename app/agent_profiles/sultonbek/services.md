@@ -50,6 +50,17 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   after the operation; injections about 5 days; stitches removed in 7–10 days; sex after about a week; training
   after 3–4 weeks.
   Words: varikosele, varikotsele, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
+- **op:gidrotsele — Hydrocele (vodyanka), Winkelmann method: 5 000 000 so'm**, everything included: tests, the
+  operation, the dressing change for one day. If anaesthesia (narkoz) and its tests are needed, **+2 000 000 so'm** —
+  say it as on the card: "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi" (Dr Sultonbek's card,
+  2026-12-09).
+  Fluid collected in the scrotum around the testicle ("moyak xaltasida ortiqcha suyuqlik yig'ilishi"); the
+  operation removes it; whether it is needed is decided at the examination.
+  After it (the doctor, 2026-12-08, "umumiy holatda" — as varicocele): about 30 minutes; local anaesthesia
+  ("mahalliy og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour after the operation;
+  injections about 5 days; stitches removed in 7–10 days; sex after about a week; training after 3–4 weeks.
+  Words: vodyanka, vadyanka, водянка, водянка яичка, gidrotsele, gidrosele, gidrotsel, гидроцеле, гидроцел,
+  "moyakda suv", "moyagimda suv yig'ilgan", "tuxumda suv", "моякда сув", "тухумда сув".
 - **op:skrotoplastika — Scrotoplasty: 6 000 000 so'm**, everything included. Corrects the shape or size of the scrotum.
   Words: skrotoplastika, "moyak xaltasi plastikasi", "tuxum xaltasi", "moyagim osilib qolgan".
 - **op:ligamentotomiya — Penis lengthening (ligamentotomy): 12 000 000 so'm**, nothing extra: tests, anaesthesia,
@@ -74,8 +85,5 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   "tez tugatishga operatsiya".
 
 ## Not on a card
-Hydrocele (водянка), circumcision, phimosis, cyst, prostate surgery, stones, Peyronie, glans enlargement:
+Circumcision, phimosis, cyst, prostate surgery, stones, Peyronie, glans enlargement:
 "narxini doktor ko'rikda aytadi — avval konsultatsiya".
-Hydrocele (Winkelmann operation), after it — as varicocele (the doctor, 2026-12-08): about 30 minutes, local
-anaesthesia, home 30 minutes–1 hour after, injections about 5 days, stitches 7–10 days, sex after about a week,
-training after 3–4 weeks.
