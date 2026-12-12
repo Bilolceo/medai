@@ -53,8 +53,8 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
 - **op:gidrotsele — Hydrocele, Winkelmann method: 5 000 000 so'm**, everything included: tests, the operation, the
   dressing change for one day (Dr Sultonbek's card, 2026-12-09). To the patient it is "vodyanka (gidrotsele)" /
   "водянка (гидроцеле)" — never the English "hydrocele". If anaesthesia (narkoz) and its tests are needed,
-  **+2 000 000 so'm** — say it as on the card: "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi";
-  with narkoz the whole package is **7 000 000 so'm** (5 000 000 + 2 000 000).
+  **+2 000 000 so'm** — say it only as on the card: "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm
+  qo'shiladi". Never add the sums up into a total.
   Fluid collected in the scrotum around the testicle ("moyak xaltasida ortiqcha suyuqlik yig'ilishi"); the
   operation removes it; whether it is needed is decided at the examination.
   After it (the doctor, 2026-12-08, "umumiy holatda" — as varicocele): about 30 minutes; local anaesthesia

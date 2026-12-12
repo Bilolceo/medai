@@ -1197,17 +1197,20 @@ def test_the_hydrocele_card_has_its_price_and_the_anaesthesia_sum_is_no_card() -
     """2026-12-10, Dr Sultonbek's card: hydrocele 5 000 000 so'm, narkoz +2 000 000."""
     prices = agent.card_prices("sultonbek")
     assert prices[5_000_000] == "op:gidrotsele"
-    assert 2_000_000 not in prices and 7_000_000 not in prices
+    assert 2_000_000 not in prices
 
 
-async def test_the_hydrocele_total_with_anaesthesia_is_allowed() -> None:
-    """ "Narkoz bilan qancha bo'ladi?" -- 5 000 000 + 2 000 000; the price guard
-    took the 7 000 000 out before it was in SERVICES (real model, 2026-12-10)."""
-    said = "Narkoz kerak bo'lsa, jami 7 000 000 so'm bo'ladi (5 000 000 + 2 000 000 so'm)."
-    model = Scripted({"messages": [said], "cards": []})
+async def test_the_hydrocele_price_with_anaesthesia_is_not_added_up() -> None:
+    """The card says "+2 000 000 so'm qo'shiladi" and no total: a 7 000 000
+    the model adds up is not the clinic's (the owner, 2026-12-12)."""
+    added_up = "Narkoz kerak bo'lsa, jami 7 000 000 so'm bo'ladi."
+    as_on_the_card = "Narkoz va unga tahlillar kerak bo'lsa, +2 000 000 so'm qo'shiladi."
+    model = Scripted(
+        {"messages": [added_up], "cards": []}, {"messages": [as_on_the_card], "cards": []}
+    )
     answer = await _decide(model, "Narkoz bilan qancha bo'ladi?")
-    assert answer is not None and answer.messages[0] == said
-    assert len(model.systems) == 1
+    assert answer is not None and answer.messages == [as_on_the_card]
+    assert len(model.systems) == 2
 
 
 async def test_the_hydrocele_price_is_allowed_and_brings_its_card() -> None:
