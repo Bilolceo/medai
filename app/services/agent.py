@@ -268,6 +268,9 @@ def _tidy_cyrillic(text: str) -> str:
     text = _MIXED_WORD.sub(lambda m: to_cyrillic(m.group(0)), text)
     text = re.sub(r"(?<=[а-яўқғҳ])тсия", "ция", text)
     text = re.sub(r"(?i)\b(конс)ултац", r"\1ультац", text)
+    # Live 2026-12-14: the patient's "импилант" echoed back, "қаердандсиз".
+    text = re.sub(r"(?i)\b(и)мпилант", r"\1мплант", text)
+    text = re.sub(r"(?i)\b(қаерда)ндсиз\b", r"\1нсиз", text)
     return re.sub(r"администратор+(?:и+\s*|\s+)?ман\b", "администраториман", text)
 
 
