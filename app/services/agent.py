@@ -1211,6 +1211,15 @@ async def decide(
     _drop_payment_nag(answer, own, user_message)
     if script == "ru":
         answer.messages = [re.sub(r"(?i)\bso['‘ʻ’`]m\b|\bсўм\b", "сум", m) for m in answer.messages]
+    elif script == "uz-cyrl":
+        # "30 000 000 so'm", "12 000 AQSh dollari" copied in Latin from SERVICES
+        # into a Cyrillic reply (live, 2026-12-14).
+        answer.messages = [
+            re.sub(
+                r"(?i)\bAQSh\s+dollari\b", "АҚШ доллари", re.sub(r"(?i)\bso['‘ʻ’`]m\b", "сўм", m)
+            )
+            for m in answer.messages
+        ]
     # "<Name>, qayerdansiz?": the rules' placeholder copied, not filled.
     answer.messages = [
         re.sub(r"(^|[.!?]\s+)<(?:Name|Ism)>,?\s*(\w)", lambda g: g[1] + g[2].upper(), m)

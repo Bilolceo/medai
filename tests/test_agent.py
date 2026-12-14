@@ -1223,3 +1223,15 @@ async def test_the_hydrocele_price_is_allowed_and_brings_its_card() -> None:
     assert answer is not None and answer.messages[0] == said
     assert answer.cards == ["op:gidrotsele"]
     assert len(model.systems) == 1
+
+
+async def test_sums_in_a_cyrillic_reply_are_written_in_cyrillic() -> None:
+    """Live, 2026-12-14: a Cyrillic chat got "30 000 000 so'm" and "12 000 AQSh
+    dollari" copied in Latin from SERVICES."""
+    said = "1 компонентли имплант — 30 000 000 so'm. 3 компонентли — $12 000 (12 000 AQSh dollari)."
+    model = Scripted({"messages": [said], "cards": []})
+    answer = await _decide(model, "Имплант нархи қанча?", script="uz-cyrl")
+    assert answer is not None and answer.messages == [
+        "1 компонентли имплант — 30 000 000 сўм. 3 компонентли — $12 000 (12 000 АҚШ доллари)."
+    ]
+    assert answer.cards == ["op:falloprotez", "op:falloprotez-uch"]
