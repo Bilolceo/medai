@@ -414,6 +414,7 @@
   .attn.doctor .av { background: var(--peach); color: var(--peach-ink); }
   .attn.lead .av { background: var(--butter); color: var(--butter-ink); }
   .attn.media .av { background: var(--sky); color: var(--sky-ink); }
+  .attn.receipt .av { background: var(--peach); color: var(--peach-ink); }
   .attn.doctor.stale .av { background: var(--panel-2); color: var(--ink-3); }
   .attn:hover { background: var(--surface-sunk); }
   .attn .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--ink-3); }
@@ -424,7 +425,7 @@
   .attn .body b { display: block; font-size: var(--fs-md); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .attn .body span { display: block; font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .attn .kind { font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; height: 22px; padding: 0 8px; border-radius: var(--r-pill); display: inline-flex; align-items: center; }
-  .attn.doctor .kind { color: var(--danger); background: var(--danger-soft); }
+  .attn.doctor .kind, .attn.receipt .kind { color: var(--danger); background: var(--danger-soft); }
   /* Over two days old: still owed an answer, no longer an alarm. */
   .attn.doctor.stale .dot { background: var(--ink-4); box-shadow: 0 0 0 4px var(--surface-sunk); }
   .attn.doctor.stale .kind { color: var(--ink-2); background: var(--surface-sunk); }
@@ -483,12 +484,12 @@
   .appt .who-col b { display: block; font-size: var(--fs-md); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .appt .who-col span { display: block; font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .appt .src { width: 80px; flex-shrink: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-3); }
-  .appt .pill { width: 116px; justify-content: center; flex-shrink: 0; }
-  .appt .acts { display: flex; gap: 4px; flex-shrink: 0; width: 184px; justify-content: flex-end; }
+  .appt .pill { min-width: 116px; justify-content: center; flex-shrink: 0; }
+  .appt .acts { display: flex; gap: 4px; flex-shrink: 0; min-width: 184px; justify-content: flex-end; }
   .appt .acts button { width: var(--ctl); height: var(--ctl); padding: 0; }
   /* "Keldi" / "Kelmadi" are words, not icons: they size to their text. */
   .appt .acts button.word { width: auto; padding: 0 12px; }
-  @media (hover: hover) { .appt .acts button { opacity: 0; transition: opacity .12s; } .appt:hover .acts button, .appt:focus-within .acts button { opacity: 1; } }
+  @media (hover: hover) { .appt .acts button { opacity: 0; transition: opacity .12s; } .appt:hover .acts button, .appt:focus-within .acts button, .appt .acts button.pay { opacity: 1; } }
 
   /* ==== rules, FAQ, suggestions ======================================== */
   .subtabs { display: flex; gap: 4px; margin: -4px 0 20px; border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
@@ -661,6 +662,8 @@
   .media-more { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-size: var(--fs-lg); color: #fff; background: rgba(6, 18, 32, .55); }
   .media-foot { display: flex; gap: 8px; align-items: center; padding: 12px 16px; margin-top: auto; border-top: 1px solid var(--rule); background: var(--surface-sunk); flex-wrap: wrap; }
   .media-foot .muted { flex-basis: 100%; margin: 0 0 2px; }
+  .receipt-visit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding: 0 16px 14px; font-size: var(--fs-sm); font-weight: 600; }
+  .media-foot .act.wide { flex-basis: 100%; }
   .media-foot .act { flex: 1; }
   /* The photo fits the screen whatever the phone took it at: the stage is a
      fixed box and the image is centred inside it absolutely. */
@@ -900,9 +903,11 @@
     .appt .t { grid-area: t; width: auto; font-size: var(--fs-sm); align-self: start; padding-top: 2px; }
     .appt .av, .appt .src { display: none; }
     .appt .who-col { grid-area: who; }
-    .appt .pill { grid-area: pill; width: auto; }
-    .appt .acts { grid-area: acts; width: auto; justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
+    .appt .pill { grid-area: pill; min-width: 0; }
+    .appt .acts { grid-area: acts; min-width: 0; justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
     .appt .acts:empty { display: none; }
+    .appt.unpaid { grid-template-areas: "t who who" "t pill pill" "t acts acts"; }
+    .appt.unpaid .pill { justify-self: start; }
 
     /* Conversations and call-backs: a stack of cards, not a table scrolled
        sideways — who and status on top, then the detail, then actions. */
@@ -1189,7 +1194,7 @@
     <div class="nav-group">Bemorlar</div>
     <button data-tab="leads" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg><span class="nav-label">Nomerlar</span><span class="tab-badge" id="leadsBadge" hidden></span></button>
     <button data-tab="media" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.8"/><path d="m21 15-5-5L5 20"/></svg><span class="nav-label">Rasmlar</span><span class="tab-badge" id="mediaBadge" hidden></span></button>
-    <button data-tab="receipts" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h12v19l-3-2-3 2-3-2-3 2z"/><path d="M9 7.5h6M9 11.5h6M9 15.5h4"/></svg><span class="nav-label">To'lov cheklari</span></button>
+    <button data-tab="receipts" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h12v19l-3-2-3 2-3-2-3 2z"/><path d="M9 7.5h6M9 11.5h6M9 15.5h4"/></svg><span class="nav-label">To'lov cheklari</span><span class="tab-badge" id="receiptsBadge" hidden></span></button>
     <div class="nav-group">Klinika</div>
     <button data-tab="doctors" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v5a4 4 0 0 0 8 0V3M10 12v2a5 5 0 0 0 10 0v-2"/><circle cx="20" cy="10" r="2"/></svg><span class="nav-label">Shifokorlar</span></button>
     <button data-tab="faq" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 19a2 2 0 0 0 2 2h13M9 7h6"/></svg><span class="nav-label">Bilim bazasi</span></button>
@@ -1244,6 +1249,7 @@
           <h2>Vazifalar</h2>
           <div class="seg" role="group" aria-label="Vazifa turi" id="attnFilter">
             <button type="button" data-kind="" aria-pressed="true">Hammasi</button>
+            <button type="button" data-kind="receipt" aria-pressed="false">Chek</button>
             <button type="button" data-kind="doctor" aria-pressed="false">Javob</button>
             <button type="button" data-kind="lead" aria-pressed="false">Qo'ng'iroq</button>
             <button type="button" data-kind="media" aria-pressed="false">Rasm</button>
@@ -1309,21 +1315,24 @@
       <div id="apptRows"></div>
     </div>
 
+  </section>
+
     <dialog class="sheet" id="apptDialog" aria-labelledby="apptDialogTitle">
       <h2 id="apptDialogTitle">Yangi qabul</h2>
       <form id="apptForm" class="grid">
         <div><label for="nDate">Sana</label><input type="date" id="nDate" required></div>
-        <div><label for="nTime">Vaqt</label><input type="time" id="nTime" step="1200" min="09:00" max="16:40" required></div>
+        <div><label for="nTime">Vaqt</label><input type="time" id="nTime" step="300" required></div>
         <div class="full"><label for="nName">Bemor</label><input id="nName" required placeholder="Ism familiya"></div>
         <div><label for="nPhone">Telefon</label><input id="nPhone" placeholder="+998 90 123 45 67" inputmode="tel"></div>
         <div><label for="nDoctor">Shifokor</label><select id="nDoctor"></select></div>
+        <div id="nPlaceRow" hidden><label for="nPlace">Qayerda</label><select id="nPlace"><option value="clinic">Klinikada</option><option value="online">Onlayn (kechki vaqt ham)</option></select></div>
+        <p class="full muted" id="nPaidNote" hidden>Saqlansa, bemorga qabulga yozilgani yoziladi va doktorga Telegramda xabar boradi.</p>
         <div class="actions">
           <button class="act" type="button" id="apptCancel">Bekor qilish</button>
-          <button class="act primary" type="submit">Qo'shish</button>
+          <button class="act primary" type="submit" id="nSubmit">Qo'shish</button>
         </div>
       </form>
     </dialog>
-  </section>
 
   <section id="tab-chats" hidden>
     <div class="chat-workspace" id="chatWorkspace">
@@ -1521,6 +1530,7 @@
   </section>
 
   <section id="tab-faq" hidden>
+    <div class="panel" data-bot="agent" hidden><p class="pane-note"><b>Bu bo'lim botning javobiga ta'sir qilmaydi:</b> u doktor tasdiqlagan qoidalar va xizmatlar ro'yxati bo'yicha yozadi.</p></div>
     <div class="subtabs" role="tablist" aria-label="Bilim bazasi bo'limlari" id="kbTabs">
       <button type="button" role="tab" data-pane="faq" aria-selected="true">Savol-javoblar<span class="sub-count" id="faqSummary"></span></button>
       <button type="button" role="tab" data-pane="rules" aria-selected="false">Qoidalar<span class="sub-count" id="ruleSummary"></span></button>
@@ -1536,7 +1546,7 @@
           <span class="tb-spacer"></span>
           <button class="act primary" type="button" data-open="faqDialog" data-perm="clinic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Savol qo'shish</button>
         </div>
-        <p class="pane-note">Bemor shunga o'xshash savol bersa, bot shu javobni topib aytadi. Yangi savol avtomatik indekslanadi.</p>
+        <p class="pane-note" data-bot="scripted">Bemor shunga o'xshash savol bersa, bot shu javobni topib aytadi. Yangi savol avtomatik indekslanadi.</p>
         <div class="faq-list" id="faqRows"></div>
         <button class="act rp-more" type="button" id="faqMore" hidden></button>
       </div>
@@ -1555,7 +1565,7 @@
 
     <div class="kb-pane" data-pane="rules" hidden>
       <div class="panel">
-        <p class="pane-note"><b>Online</b> — bot har bir javobda shu qoidaga amal qiladi. <b>Offline</b> — bot uni o'qimaydi. Holatni almashtirish uchun belgini bosing.</p>
+        <p class="pane-note" data-bot="scripted"><b>Online</b> — bot har bir javobda shu qoidaga amal qiladi. <b>Offline</b> — bot uni o'qimaydi. Holatni almashtirish uchun belgini bosing.</p>
         <form class="rule-add" id="ruleAddForm" data-perm="clinic">
           <input id="ruleAddText" placeholder="Yangi qoida — masalan: Yakshanba kuniga qabul yozma" required maxlength="500" aria-label="Yangi qoida">
           <button class="act primary" type="submit">Qo'shish</button>
@@ -1586,7 +1596,7 @@
 
     <div class="kb-pane" data-pane="prompt" hidden>
       <div class="panel">
-        <p class="pane-note">Bot shu matn bo'yicha yozadi: kim ekani, yozish uslubi, taqiqlangan iboralar, chegaralar. Yangi xodimga yo'riqnoma yozgandek o'zgartiring — keyingi javobdan kuchga kiradi. Klinika ma'lumotlari, bilim bazasi va suhbat holati <code>{klinika_malumotlari}</code>, <code>{bilimlar_bazasi}</code>, <code>{suhbat_holati}</code>, <code>{namunalar}</code> o'rniga o'zi qo'shiladi.</p>
+        <p class="pane-note" data-bot="scripted">Bot shu matn bo'yicha yozadi: kim ekani, yozish uslubi, taqiqlangan iboralar, chegaralar. Yangi xodimga yo'riqnoma yozgandek o'zgartiring — keyingi javobdan kuchga kiradi. Klinika ma'lumotlari, bilim bazasi va suhbat holati <code>{klinika_malumotlari}</code>, <code>{bilimlar_bazasi}</code>, <code>{suhbat_holati}</code>, <code>{namunalar}</code> o'rniga o'zi qo'shiladi.</p>
         <form id="assistantForm" class="grid">
           <div class="full"><label for="aPrompt">Bot ko'rsatmasi</label><textarea id="aPrompt" rows="22" spellcheck="false"></textarea></div>
           <div class="full"><label for="aExamples">Namunaviy yozishmalar <span class="muted">— faqat uslub uchun, bo'sh qoldirish mumkin</span></label><textarea id="aExamples" rows="12" spellcheck="false"></textarea></div>
@@ -1611,7 +1621,8 @@
         <span class="muted" id="suggestLastRun"></span>
         <button class="act" type="button" id="suggestRun">Hozir tahlil qilish</button>
       </div>
-      <p class="pane-note">Har kecha bot kunlik suhbatlarni qayta o'qib, takrorlanayotgan xatolar uchun yangi qoida yoki savol-javob taklif qiladi. <b>Hech bir taklif o'zicha kuchga kirmaydi</b> — faqat "Qabul qilish"dan keyin. Matnni oldin tahrirlash mumkin.</p>
+      <p class="pane-note" data-bot="agent" hidden><b>Bu bo'lim botning javobiga ta'sir qilmaydi:</b> u doktor tasdiqlagan qoidalar va xizmatlar ro'yxati bo'yicha yozadi.</p>
+      <p class="pane-note" data-bot="scripted">Har kecha bot kunlik suhbatlarni qayta o'qib, takrorlanayotgan xatolar uchun yangi qoida yoki savol-javob taklif qiladi. <b>Hech bir taklif o'zicha kuchga kirmaydi</b> — faqat "Qabul qilish"dan keyin. Matnni oldin tahrirlash mumkin.</p>
       <div class="suggest-list" id="suggestRows" aria-live="polite"></div>
     </div>
   </section>
@@ -1651,7 +1662,8 @@
     <div class="settings-layout">
       <div class="settings-intro">
         <h2>Klinika ma'lumotlari</h2>
-        <p class="muted">Bot bemorga manzil, telefon va ish vaqtini shu yerdan aytadi.</p>
+        <p class="muted" data-bot="scripted">Bot bemorga manzil, telefon va ish vaqtini shu yerdan aytadi.</p>
+        <p class="muted" data-bot="agent" hidden>Bot manzil, narx va ish vaqtini doktor tasdiqlagan qoidalardan aytadi. Bu yerdagi matn uning javobini o'zgartirmaydi.</p>
       </div>
       <div class="panel">
         <form id="settingsForm" class="grid">
@@ -1926,7 +1938,7 @@ function appointmentRow(a, next) {
   const isNext = next && next.id === a.id;
   const past = !isNext && new Date(a.scheduled_at).getTime() < Date.now() && ACTIVE_STATUSES.has(a.status);
   const name = a.patient_name || "Ismi ko'rsatilmagan";
-  const detail = [a.notes, a.patient_phone].filter(Boolean).join(" · ") || a.doctor_name;
+  const detail = [(a.notes || "").split("\n").filter(Boolean).join(" · "), a.patient_phone].filter(Boolean).join(" · ") || a.doctor_name;
   // Once the time has come (half an hour early counts), the visit is marked
   // "Keldi" / "Kelmadi" -- what the report's outcome chart is made of. A
   // marked visit keeps the other button, so a wrong click can be put right.
@@ -1945,18 +1957,22 @@ function appointmentRow(a, next) {
   const actions = canManage() && ACTIVE_STATUSES.has(a.status)
     ? [
         ...outcome,
-        a.status === "scheduled" && !due
+        a.awaits_payment
+          ? el("button", { class: "act word pay primary", type: "button", title: "To'lovni tasdiqlash", "aria-label": `${name}: to'lovni tasdiqlash`, onclick: async () => { if (await confirmPaid(a, name)) await Promise.all([loadAppointments(), loadStats()]).catch((e) => toast(e.message, true)); } }, "✓ To'lov")
+          : a.status === "scheduled" && !due
           ? el("button", { class: "act", type: "button", title: "Tasdiqlash", "aria-label": `${name}: tasdiqlash`, onclick: () => act(`/appointments/${a.id}/confirm`, "Tasdiqlandi") }, "✓")
           : null,
         el("button", { class: "act danger", type: "button", title: "Bekor qilish", "aria-label": `${name}: bekor qilish`, onclick: () => act(`/appointments/${a.id}/cancel`, "Bekor qilindi") }, "✕"),
       ]
     : outcome;
-  return el("div", { class: "appt" + (isNext ? " next" : "") + (past ? " gone" : "") },
+  return el("div", { class: "appt" + (isNext ? " next" : "") + (past ? " gone" : "") + (a.awaits_payment ? " unpaid" : "") },
     el("span", { class: "t" }, localTime(a.scheduled_at)),
     el("span", { class: "av", style: `background:${tintFor(name)}`, "aria-hidden": "true" }, nameInitials(name)),
     el("span", { class: "who-col" }, el("b", {}, name), el("span", {}, detail)),
     el("span", { class: "src" }, SOURCE_LABELS[a.source] || a.source),
-    el("span", { class: "pill " + (isNext ? "next" : tone) }, isNext ? "Keyingi" : label),
+    a.awaits_payment
+      ? el("span", { class: "pill bad" }, "To'lov tekshirilmagan")
+      : el("span", { class: "pill " + (isNext ? "next" : tone) }, isNext ? "Keyingi" : label),
     el("span", { class: "acts" }, actions));
 }
 
@@ -2020,11 +2036,50 @@ for (const id of ["apptDate", "apptStatus", "apptSource"]) {
   });
 }
 
-document.getElementById("newAppt").addEventListener("click", () => {
-  document.getElementById("nDate").value = document.getElementById("apptDate").value || today();
+// The patient whose checked receipt the form was opened from, or null for an
+// ordinary booking.
+let PAID_FROM = null;
+function openBookingForm(paidBy) {
+  PAID_FROM = paidBy || null;
+  document.getElementById("apptForm").reset();
+  document.getElementById("apptDialogTitle").textContent = PAID_FROM ? "To'lov keldi: qabulga yozish" : "Yangi qabul";
+  document.getElementById("nSubmit").textContent = PAID_FROM ? "Tasdiqlab, yozish" : "Qo'shish";
+  document.getElementById("nPlaceRow").hidden = !PAID_FROM;
+  document.getElementById("nPaidNote").hidden = !PAID_FROM;
+  document.getElementById("nDate").value = (!PAID_FROM && document.getElementById("apptDate").value) || today();
+  document.getElementById("nName").value = PAID_FROM ? PAID_FROM.name || "" : "";
+  document.getElementById("nPhone").value = PAID_FROM ? PAID_FROM.phone || "" : "";
   document.getElementById("apptDialog").showModal();
-  document.getElementById("nName").focus();
-});
+  document.getElementById(PAID_FROM ? "nTime" : "nName").focus();
+}
+document.getElementById("newAppt").addEventListener("click", () => openBookingForm());
+
+// "16-dekabr, chorshanba 09:00"
+function visitTime(iso) {
+  return `${longDay(new Date(iso))}, ${localTime(iso)}`;
+}
+
+// What happened after a payment was confirmed, in one line.
+function paidToast(a) {
+  if (a.patient_told === true) toast("To'lov tasdiqlandi. Bemorga yozildi, doktorga Telegramda xabar boradi");
+  else if (a.patient_told === false) toast(`To'lov tasdiqlandi, lekin bemorga yozib bo'lmadi: qo'ng'iroq qiling${a.patient_phone ? " " + a.patient_phone : ""}`, true);
+  else toast("To'lov tasdiqlandi. Qabul vaqti o'tib ketgan, bemorga o'zingiz bog'laning");
+}
+
+async function confirmPaid(visit, name) {
+  const past = new Date(visit.scheduled_at).getTime() <= Date.now();
+  const agreed = await uiDialog({
+    title: "To'lov keldimi?",
+    text: `${name}, ${visitTime(visit.scheduled_at)}. ` + (past
+      ? "Qabul vaqti o'tib ketgan: bemorga xabar yuborilmaydi, o'zingiz bog'laning."
+      : "Bemorga qabulga yozilgani yoziladi, doktorga Telegramda xabar boradi."),
+    okText: "Ha, to'lov keldi",
+  });
+  if (!agreed) return false;
+  try { paidToast(await api(`/appointments/${visit.id}/confirm`, { method: "POST", body: {} })); }
+  catch (err) { toast(err.message, true); }
+  return true;
+}
 document.getElementById("apptCancel").addEventListener("click", () => document.getElementById("apptDialog").close());
 
 // --- bosh sahifa ------------------------------------------------------------
@@ -2032,7 +2087,12 @@ document.getElementById("apptCancel").addEventListener("click", () => document.g
 // Where the dashboard opens: the state of the whole clinic at a glance, and
 // every piece of work waiting on somebody in one list, most urgent first.
 
+// Who wrote a message, in the language of the rest of the page.
+const SENDER_LABELS = { patient: "bemor", bot: "bot", operator: "xodim" };
+
 let ME_NAME = "";
+// The bot writes from the doctor's own rules: the knowledge screens do not reach it.
+let AGENT_BOT = false;
 // Whose dashboard this is: the doctor's own name, from the session.
 let BRAND_TITLE = "Boshqaruv";
 
@@ -2046,7 +2106,9 @@ function greeting(hour) {
 function paintGreeting() {
   const now = new Date();
   document.getElementById("homeDate").textContent = longDay(now);
-  const first = (ME_NAME || "").trim().split(/\s+/)[0];
+  // "Dr. Sultonbek" is greeted whole: a title alone is nobody's name.
+  const words = (ME_NAME || "").trim().split(/\s+/);
+  const first = words[0].endsWith(".") ? words.slice(0, 2).join(" ") : words[0];
   document.getElementById("homeGreeting").textContent = greeting(now.getHours()) + (first ? `, ${first}` : "");
 }
 
@@ -2173,13 +2235,14 @@ async function loadHome() {
   paintGreeting();
   const now = new Date();
   const tomorrowDate = new Date(now.getTime() + 24 * 3600 * 1000);
-  const [todayRows, waiting, leads, media, settings, tomorrowRows] = await Promise.all([
+  const [todayRows, waiting, leads, media, settings, tomorrowRows, receipts] = await Promise.all([
     settle(api(`/appointments?date=${isoDay(now)}&days=1`), []),
-    settle(api("/conversations?needs_doctor=true&limit=20"), []),
+    settle(api("/conversations?needs_doctor=true&limit=200"), []),
     settle(api("/leads?status=new"), []),
     settle(api("/media?only_unseen=true"), []),
     settle(api("/settings"), null),
     settle(api(`/appointments?date=${isoDay(tomorrowDate)}&days=1`), []),
+    settle(api("/media?receipts=true&only_unseen=true"), []),
   ]);
 
   const bot = document.getElementById("homeBot");
@@ -2188,9 +2251,16 @@ async function loadHome() {
   bot.className = "pill " + (botOn ? "ok" : "bad");
 
   const newLeads = leads.filter((l) => l.status === "new");
-  const unseenPeople = media.filter((p) => p.unseen > 0);
+  // Money first: a receipt is its own task, not one more photo. The photo
+  // list keeps only what is not a receipt, so nothing is counted twice here.
+  const paid = receipts.filter((p) => p.unseen > 0);
+  const paidOf = new Map(paid.map((p) => [p.user_id, p.unseen]));
+  const unseenPeople = media
+    .map((p) => ({ ...p, unseen: p.unseen - (paidOf.get(p.user_id) || 0) }))
+    .filter((p) => p.unseen > 0);
   const unseenPhotos = unseenPeople.reduce((n, p) => n + p.unseen, 0);
-  updateMediaBadge(unseenPhotos);
+  updateMediaBadge(media.reduce((n, p) => n + p.unseen, 0));
+  updateReceiptsBadge(paid);
   const leadsBadge = document.getElementById("leadsBadge");
   leadsBadge.textContent = String(newLeads.length);
   leadsBadge.hidden = !newLeads.length;
@@ -2201,6 +2271,7 @@ async function loadHome() {
 
   // One sentence that says what the day holds, before any card does.
   const parts = [booked.length ? `bugun ${booked.length} ta qabul` : "bugun qabul yo'q"];
+  if (paid.length) parts.push(`${paid.length} bemorning to'lov cheki tekshirilmagan`);
   if (waiting.length) parts.push(`${waiting.length} bemor javob kutmoqda`);
   if (newLeads.length) parts.push(`${newLeads.length} ta qo'ng'iroq qilinmagan`);
   const sentence = parts.join(", ");
@@ -2209,15 +2280,18 @@ async function loadHome() {
   const stats = [
     statCard("today", "Bugungi qabullar", booked.length,
       !booked.length ? "bugun qabul yo'q" : ahead ? `${ahead} tasi oldinda` : "hammasi o'tdi", "", "calendar"),
-    statCard("chats", "Javob kutmoqda", waiting.length, waiting.length ? "doktor javobi kerak" : "hammasiga javob berilgan", waiting.length ? "hot" : "", "chat"),
+    statCard("chats", "Javob kutmoqda", waiting.length, waiting.length ? `${waiting.filter((c) => !isStale(c.needs_doctor_since)).length} tasi oxirgi 2 kunda` : "hammasiga javob berilgan", waiting.length ? "hot" : "", "chat"),
     statCard("leads", "Qo'ng'iroq kutmoqda", newLeads.length, newLeads.length ? "qo'ng'iroq qiling" : "hammasi bilan gaplashildi", newLeads.length ? "warm" : "", "phone"),
     statCard("media", "Ko'rilmagan rasmlar", unseenPhotos, unseenPhotos ? `${unseenPeople.length} bemordan` : "hammasi ko'rilgan", "", "image"),
   ].filter((card) => tabButton(card.dataset.go));
   document.getElementById("homeStats").replaceChildren(...stats);
 
-  // Most urgent first: a patient waiting on the doctor, then somebody who
-  // asked to be rung, then photos nobody has looked at.
+  // Most urgent first: a patient who has paid, one waiting on the doctor,
+  // then somebody who asked to be rung, then photos nobody has looked at.
   const items = [
+    ...paid.map((p) => attentionItem("receipt", "Chekni tekshiring", patientTitle(p),
+      ["To'lov cheki yubordi", p.phone].filter(Boolean).join(" · "), relativeWhen(p.last_at),
+      () => showTab("receipts").catch((e) => toast(e.message, true)))),
     ...waiting.map((c) => {
       const item = attentionItem("doctor", "Doktor javobi kerak", patientLabel(c),
         c.waiting_reason || c.last_message_preview || "—",
@@ -2230,7 +2304,7 @@ async function loadHome() {
     ...unseenPeople.map((p) => attentionItem("media", "Rasm ko'rilmagan", patientTitle(p),
       `${p.unseen} ta yangi rasm`, p.last_at ? relativeWhen(p.last_at) : "", () => showTab("media").catch((e) => toast(e.message, true)))),
   ];
-  const counts = { "": items.length, doctor: waiting.length, lead: newLeads.length, media: unseenPeople.length };
+  const counts = { "": items.length, receipt: paid.length, doctor: waiting.length, lead: newLeads.length, media: unseenPeople.length };
   for (const b of document.querySelectorAll("#attnFilter button")) {
     const n = counts[b.dataset.kind] || 0;
     b.replaceChildren(b.textContent.replace(/\s*\d+$/, ""), n ? el("span", { class: "seg-n" }, n) : "");
@@ -2642,7 +2716,7 @@ function renderThread(detail) {
         el(
           "small",
           {},
-          m.sender + " · " + localDateTime(m.created_at) +
+          (SENDER_LABELS[m.sender] || m.sender) + " · " + localDateTime(m.created_at) +
             // An answer the patient never received. Marked rather than
             // hidden: a chat of questions with no answers used to look like
             // a bot that had said nothing.
@@ -3114,7 +3188,7 @@ function renderFaqs() {
           : null))
   ) : [q
     ? emptyState("inbox", "Hech narsa topilmadi", `"${q}" bo'yicha savol yo'q`)
-    : emptyState("inbox", "Hali savol-javob yo'q", "Bot hozircha faqat umumiy javob beradi")]);
+    : emptyState("inbox", "Hali savol-javob yo'q", AGENT_BOT ? "" : "Bot hozircha faqat umumiy javob beradi")]);
   const more = document.getElementById("faqMore");
   more.hidden = found.length <= FAQ_LIMIT;
   more.textContent = `Yana ko'rsatish (${found.length - shown.length})`;
@@ -3373,21 +3447,30 @@ document.getElementById("apptForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const date = document.getElementById("nDate").value;
   const time = document.getElementById("nTime").value;
+  const submit = document.getElementById("nSubmit");
+  submit.disabled = true;
   try {
-    await api("/appointments", { method: "POST", body: {
+    const saved = await api("/appointments", { method: "POST", body: {
       // Sent as a local wall-clock time with the browser's offset, which is
       // the clinic's own timezone on a clinic's own machine.
       scheduled_at: new Date(`${date}T${time}`).toISOString(),
       patient_name: document.getElementById("nName").value,
       patient_phone: document.getElementById("nPhone").value || null,
       doctor_id: document.getElementById("nDoctor").value || null,
+      ...(PAID_FROM ? {
+        paid: true,
+        conversation_id: PAID_FROM.conversation_id,
+        online: document.getElementById("nPlace").value === "online",
+      } : {}),
     } });
-    toast("Qabul qo'shildi");
+    const fromReceipt = Boolean(PAID_FROM);
+    if (fromReceipt) paidToast(saved); else toast("Qabul qo'shildi");
     e.target.reset();
     document.getElementById("apptDialog").close();
     document.getElementById("apptDate").value = date;
-    await Promise.all([loadAppointments(), loadStats()]);
+    await Promise.all([loadAppointments(), loadStats(), ...(fromReceipt ? [loadReceipts(), refreshMediaBadge()] : [])]);
   } catch (err) { toast(err.message, true); }
+  finally { submit.disabled = false; }
 });
 
 document.getElementById("doctorForm").addEventListener("submit", async (e) => {
@@ -3794,10 +3877,19 @@ function updateMediaBadge(unseen) {
   badge.hidden = !unseen;
 }
 
+function updateReceiptsBadge(patients) {
+  const unseen = patients.reduce((n, p) => n + p.unseen, 0);
+  const badge = document.getElementById("receiptsBadge");
+  badge.textContent = unseen > 99 ? "99+" : String(unseen);
+  badge.hidden = !unseen;
+}
+
 async function refreshMediaBadge() {
   try {
-    const rows = await api("/media?only_unseen=true");
+    const [rows, receipts] = await Promise.all([
+      api("/media?only_unseen=true"), api("/media?receipts=true&only_unseen=true")]);
     updateMediaBadge(rows.reduce((n, p) => n + p.unseen, 0));
+    updateReceiptsBadge(receipts);
   } catch (_) {
     // A badge is not worth an error toast.
   }
@@ -3892,11 +3984,34 @@ function renderReceipts() {
         p.unseen ? el("span", { class: "pill bad" }, `${p.unseen} yangi`) : el("span", { class: "pill ok" }, "✓ ko'rilgan")),
       el("div", { class: "media-thumbs" },
         shown.map((item, index) => mediaThumb(p, item, index, index === shown.length - 1 && hidden > 0 ? hidden : 0))),
+      receiptVisit(p),
       el("div", { class: "media-foot" },
         el("span", { class: "muted" }, `${p.total} ta chek · ${relativeWhen(p.last_at)}`),
         p.conversation_id ? el("button", { class: "act", onclick: () => openPatientChat(p.conversation_id) }, icon("chat"), "Suhbat") : null,
-        p.unseen ? el("button", { class: "act primary", onclick: () => markPatientSeen(p).then(loadReceipts) }, "✓ Ko'rildi") : null));
+        p.unseen ? el("button", { class: "act", title: "Chek ko'rildi, qabulga yozilmaydi", onclick: () => markPatientSeen(p).then(loadReceipts) }, "✓ Ko'rildi") : null,
+        receiptAction(p)));
   }));
+}
+
+// The booking a receipt is for, and the one thing left to do about it.
+function receiptVisit(p) {
+  if (!p.visit) return el("p", { class: "receipt-visit" }, icon("calendar"), "Hali qabulga yozilmagan");
+  return el("p", { class: "receipt-visit" }, icon("calendar"), visitTime(p.visit.scheduled_at),
+    el("span", { class: "pill " + (p.visit.awaits_payment ? "bad" : "ok") }, p.visit.awaits_payment ? "to'lov tekshirilmagan" : "qabulga yozilgan"));
+}
+
+function receiptAction(p) {
+  if (p.visit && !p.visit.awaits_payment) return null;
+  const onclick = p.visit
+    ? async () => {
+        if (await confirmPaid(p.visit, p.visit.patient_name || patientTitle(p))) {
+          await Promise.all([loadReceipts(), refreshMediaBadge()]).catch((e) => toast(e.message, true));
+        }
+      }
+    // The assistant could not book it (the time was taken, no time was agreed):
+    // the person who checks the receipt picks the time.
+    : () => openBookingForm(p);
+  return el("button", { class: "act wide" + (p.visit || p.unseen ? " primary" : ""), type: "button", onclick }, p.visit ? "✓ To'lovni tasdiqlash" : "✓ Tasdiqlab, qabulga yozish");
 }
 
 let RECEIPT_SEARCH_TIMER = null;
@@ -4636,6 +4751,8 @@ document.getElementById("staffForm").addEventListener("submit", async (e) => {
     }
     PERMISSIONS = new Set(me.permissions || []);
     applyPermissions();
+    AGENT_BOT = Boolean(me.agent_bot);
+    for (const node of document.querySelectorAll("[data-bot]")) node.hidden = (node.dataset.bot === "agent") !== AGENT_BOT;
     refreshSuggestBadge().catch(() => {});
     await loadViews();
     ME_NAME = me.name || "";

@@ -1,0 +1,512 @@
+"""The agent's turn, stage by stage. decide() reads as the list of them; each
+stage is one function, and a new guard goes into the one stage it belongs
+to, at the place in its order where it reads what the guards before it
+left:
+
+1. the draft          the model's answer, read as JSON; written again when
+                      it only echoes the patient or its own last reply;
+2. the steps          the doctor's order of questions (steps.py): one
+                      review, one retry, what is still wrong cut out, a
+                      reply never left without its next step;
+3. the alphabet       the patient's own, or written again;
+4. the text           the introduction, the visit and its time said once,
+                      with its day, never "booked" before it is, no early
+                      reassurance, one "Tushunarli", no payment nag, a
+                      minor's parent, the Cyrillic tidied;
+5. the prices         a sum no service names is corrected once, then cut;
+6. cards and payment  a price's card, an operation's card only with a
+                      price, a whole phone number for a lead, the card
+                      number only with a booking and never to a complaint;
+7. safety             the last word: an emergency gets the doctor's line,
+                      a complaint about the clinic goes to a person.
+
+None from decide() is a turn the agent could not answer: the caller hands
+it to a person (app.services.turn) -- nothing older answers in its place."""
+
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from app.rag.llm import ChatMessage, LLMProvider
+from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
+from app.services.agent.booking import (
+    minor_with_parent,
+    not_booked_yet,
+    one_booking_promise,
+    same_kind_of_visit,
+    time_with_its_day,
+)
+from app.services.agent.model import (
+    SCRIPT_NAMES,
+    Answer,
+    ask_model,
+    load_profile,
+    parse,
+    sent_cards,
+    system_prompt,
+)
+from app.services.agent.moment import has_visit
+from app.services.agent.patterns import same_words
+from app.services.agent.payment import (
+    CORRECT_PRICE,
+    card_only_with_a_booking,
+    card_prices,
+    drop_payment_nag,
+    no_card_number_to_a_complaint,
+    no_card_number_with_operation,
+    price_problems,
+    with_card,
+)
+from app.services.agent.safety import (
+    COMPLAINT_ABOUT_US,
+    EMERGENCY_SAID,
+    emergency_lines,
+    is_emergency,
+)
+from app.services.agent.steps import (
+    STEP_ASKED,
+    STEP_QUESTION,
+    answered_steps,
+    cut_what_is_wrong,
+    echoes_patient,
+    hangs,
+    next_step,
+    only_repeats,
+    repeats_last_reply,
+    skipped_steps,
+    step_problems,
+    this_patient,
+)
+from app.services.agent.wording import (
+    complete_introduction,
+    drop_early_reassurance,
+    foreign_bubbles,
+    intro_alone,
+    latin_slips_to_cyrillic,
+    one_acknowledgement,
+    one_introduction,
+    tidy_cyrillic,
+    with_introduction,
+    without_card_text,
+)
+from app.services.doctor_template import to_cyrillic
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Turn:
+    """What every stage reads: this message and the conversation before it."""
+
+    profile: str
+    user_message: str
+    history: list[ChatMessage]
+    script: str | None
+    images: Sequence[Mapping[str, Any]]
+    # The assistant's earlier replies, and the cards they carried.
+    own: list[str]
+    cards_sent: list[str]
+    system: str
+    conversation: list[ChatMessage]
+    # The patient sent the very same message again.
+    asked_again: bool
+    emergency: bool
+    # The turns the step guards read, and whether they are about somebody
+    # else the patient brought in (steps.this_patient).
+    intake: list[ChatMessage]
+    second: bool
+    now: datetime
+    slots: Sequence[datetime]
+    # In the appointment book already, for a visit still to come.
+    booked: bool
+
+
+async def decide(
+    provider: LLMProvider,
+    *,
+    profile: str,
+    user_message: str,
+    history: Sequence[ChatMessage] | None,
+    now_local: datetime,
+    slots: Sequence[datetime],
+    images: Sequence[Mapping[str, Any]],
+    script: str | None = None,
+    about: str = "",
+) -> Answer | None:
+    """The reply to this message, or None when there is none to send.
+
+    `about` is what the messages do not say themselves: the days they were
+    written on, the visit already booked (app.services.agent.moment)."""
+    turn = _turn(profile, user_message, history, now_local, slots, images, script, about)
+    drafted = await _draft(provider, turn)
+    if drafted is None:
+        return None
+    answer, raw = drafted
+    answer = await _steps(provider, turn, answer)
+    if not answer.messages:
+        return None
+    answer = await _alphabet(provider, turn, answer)
+    _text(answer, turn)
+    if not answer.messages:
+        return None
+    priced = await _prices(provider, turn, answer, raw)
+    if priced is None:
+        return None
+    _cards_and_payment(priced, turn)
+    _safety(priced, turn)
+    return priced
+
+
+def _turn(
+    profile: str,
+    user_message: str,
+    history: Sequence[ChatMessage] | None,
+    now_local: datetime,
+    slots: Sequence[datetime],
+    images: Sequence[Mapping[str, Any]],
+    script: str | None,
+    about: str = "",
+) -> Turn:
+    turns = list(history or [])
+    own = [str(t["content"]) for t in turns if t.get("role") == "assistant"]
+    cards_sent = sent_cards(images, own)
+    system = system_prompt(
+        profile, now_local=now_local, slots=slots, cards_sent=cards_sent, about=about
+    )
+    if script in SCRIPT_NAMES:
+        system += f"\n## THE PATIENT WRITES IN: {SCRIPT_NAMES[script]} -- answer in it.\n"
+    patient_before = [str(t["content"]) for t in turns if t.get("role") == "user"]
+    intake, second = this_patient(turns, user_message)
+    return Turn(
+        profile=profile,
+        user_message=user_message,
+        history=turns,
+        script=script,
+        images=images,
+        own=own,
+        cards_sent=cards_sent,
+        system=system,
+        conversation=[*turns, ChatMessage(role="user", content=user_message)],
+        asked_again=bool(patient_before) and same_words(patient_before[-1], user_message),
+        emergency=is_emergency(user_message),
+        intake=intake,
+        second=second,
+        now=now_local,
+        slots=slots,
+        booked=has_visit(about),
+    )
+
+
+async def _draft(provider: LLMProvider, turn: Turn) -> tuple[Answer, str] | None:
+    """1. The model's answer and its raw text. Only echoing the patient or
+    its own last reply gets one more try; twice is no answer."""
+
+    def stuck(answer: Answer) -> bool:
+        return echoes_patient(answer, turn.user_message) or repeats_last_reply(
+            answer, turn.own, turn.asked_again
+        )
+
+    raw = await ask_model(provider, turn.system, turn.conversation)
+    answer = parse(raw)
+    if answer is not None and stuck(answer):
+        logger.warning("agent_echoed_or_repeated")
+        raw = await ask_model(
+            provider,
+            turn.system
+            + "\n\nYour draft repeated the patient's words or your own last reply word for word."
+            " Answer what the patient just wrote and move the conversation forward.",
+            turn.conversation,
+        )
+        answer = parse(raw)
+        if answer is not None and stuck(answer):
+            logger.warning("agent_stuck")
+            return None
+    if answer is None:
+        logger.warning("agent_unparsed", extra={"raw": raw[:300]})
+        raw = await ask_model(
+            provider, turn.system + "\n\nAnswer with the JSON object only.", turn.conversation
+        )
+        answer = parse(raw)
+        if answer is None:
+            return None
+    return answer, raw
+
+
+async def _steps(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer:
+    """2. The doctor's order of questions. One review and one retry for all
+    of it (a retry that fixes one problem must not bring back another);
+    what is still wrong is cut out; a reply left with no next step is
+    written again, and twice gets the doctor's own question for it."""
+    review = (turn.intake, turn.own, turn.asked_again, turn.emergency, turn.user_message)
+    problems = step_problems(answer, *review)
+    if problems:
+        logger.warning("agent_step_problems", extra={"problems": list(problems)})
+        retry = parse(
+            await ask_model(
+                provider,
+                turn.system
+                + "\n\nYour draft has these problems -- write it again without them:\n- "
+                + "\n- ".join(problems.values())
+                + "\nAnswer the patient's new message and ask only the next step still missing,"
+                " one question.",
+                turn.conversation,
+            )
+        )
+        if retry is not None and len(step_problems(retry, *review)) < len(problems):
+            answer = retry
+
+    def stopped(reply: Answer, was_asking: bool) -> bool:
+        return hangs(reply, was_asking) or only_repeats(reply, turn.own, turn.asked_again)
+
+    asking = any("?" in m for m in answer.messages)
+    cut_what_is_wrong(answer, *review)
+    if not stopped(answer, asking):
+        return answer
+    logger.warning("agent_cut_left_no_question")
+    step = next_step(answer, turn.intake, turn.user_message)
+    again = parse(
+        await ask_model(
+            provider,
+            turn.system
+            + "\n\nYour draft asked again a question that is done (told so far: "
+            + (", ".join(sorted(answered_steps(turn.intake))) or "nothing yet")
+            + "; asked twice without an answer, not to be asked again: "
+            + (", ".join(sorted(skipped_steps(turn.intake, turn.user_message))) or "none")
+            + "). Answer the patient's new message, then: "
+            + _ask_now(step, turn.second),
+            turn.conversation,
+        )
+    )
+    if again is not None:
+        asking_again = any("?" in m for m in again.messages)
+        cut_what_is_wrong(again, *review)
+        if again.messages and (not answer.messages or not stopped(again, asking_again)):
+            answer = again
+    if step and not turn.second and stopped(answer, asking):
+        # Twice no next step: the doctor's own question for it (2026-12-09,
+        # T1: "Tushunarli, dorilar ichgansiz." and nothing more). Not about
+        # somebody else: these words ask the patient.
+        wording = STEP_QUESTION.get(turn.script or "uz-latn", STEP_QUESTION["uz-latn"])
+        answer.messages.append(wording[step])
+    return answer
+
+
+def _ask_now(step: str | None, second: bool) -> str:
+    """What the retry of a reply with no next step is told to ask."""
+    if step:
+        return f"The next step is {STEP_ASKED[step]}: ask that."
+    if second:
+        return (
+            "The patient now asks for somebody else to be seen too: ask about that person,"
+            " in the third person, the next thing not told yet (their age, their name,"
+            " where they are from), one question -- or, all told, offer the time right"
+            " next to the patient's own."
+        )
+    return (
+        "The anamnesis, name and place are done: go on with step 7 (the clinic"
+        " invitation, or the patient's choice) -- do not ask any of them again."
+    )
+
+
+async def _alphabet(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer:
+    """3. The patient's alphabet: a reply in the other one -- or one bubble
+    of it -- is written again, once; Cyrillic still in Latin is put in
+    Cyrillic letter by letter."""
+    script = turn.script
+    if script not in SCRIPT_NAMES:
+        return answer
+    wrote = language.clear_script(" ".join(answer.messages))
+    if not (
+        (wrote and wrote != script and {script, wrote} != {"uz-cyrl", "ru"})
+        or foreign_bubbles(answer, script)
+    ):
+        return answer
+    logger.warning("agent_wrong_script", extra={"want": script, "got": wrote})
+    again = parse(
+        await ask_model(
+            provider,
+            turn.system + f"\n\nWrite the whole answer in {SCRIPT_NAMES[script]}.",
+            turn.conversation,
+        )
+    )
+    if (
+        again is not None
+        and again.messages
+        and language.clear_script(" ".join(again.messages)) in (None, script)
+        and not foreign_bubbles(again, script)
+    ):
+        return again
+    if script == "uz-cyrl":
+        answer.messages = [
+            to_cyrillic(m) if language.foreign_alphabet(m, script) else m for m in answer.messages
+        ]
+    return answer
+
+
+def _text(answer: Answer, turn: Turn) -> None:
+    """4. The text as it is sent, in this order -- each reads what the one
+    before it left."""
+    first = not turn.own
+    if first:
+        with_introduction(answer, turn.profile, turn.user_message, turn.script)
+    complete_introduction(answer, turn.profile)
+    one_introduction(answer)
+    if first:
+        intro_alone(answer)
+    same_kind_of_visit(answer, turn.history, turn.user_message)
+    not_booked_yet(answer, turn.booked)
+    time_with_its_day(answer, turn.history, turn.user_message, turn.slots, turn.now, turn.script)
+    one_booking_promise(answer)
+    drop_early_reassurance(answer)
+    one_acknowledgement(answer)
+    drop_payment_nag(answer, turn.own, turn.user_message)
+    minor_with_parent(answer, turn.history, turn.own, turn.user_message, turn.script)
+    if turn.script == "ru":
+        answer.messages = [re.sub(r"(?i)\bso['‘ʻ’`]m\b|\bсўм\b", "сум", m) for m in answer.messages]
+    elif turn.script == "uz-cyrl":
+        # "30 000 000 so'm", "12 000 AQSh dollari" copied in Latin from SERVICES
+        # into a Cyrillic reply (live, 2026-12-14).
+        answer.messages = [
+            latin_slips_to_cyrillic(
+                re.sub(
+                    r"(?i)\bAQSh\s+dollari\b",
+                    "АҚШ доллари",
+                    re.sub(r"(?i)\bso['‘ʻ’`]m\b", "сўм", m),
+                )
+            )
+            for m in answer.messages
+        ]
+    # "<Name>, qayerdansiz?": the rules' placeholder copied, not filled.
+    answer.messages = [
+        re.sub(r"(^|[.!?]\s+)<(?:Name|Ism)>,?\s*(\w)", lambda g: g[1] + g[2].upper(), m)
+        for m in answer.messages
+    ]
+    answer.messages = [
+        m for m in (without_card_text(tidy_cyrillic(m)) for m in answer.messages) if m
+    ]
+
+
+async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -> Answer | None:
+    """5. A sum no service names: the model is asked once to correct it --
+    the corrected answer goes through the text stage like the first one --
+    then the bubbles still carrying it are not sent."""
+    rules, services = load_profile(turn.profile)
+    allowed = [rules, services]
+    wrong = price_problems(answer, allowed)
+    if not wrong:
+        return answer
+    logger.warning("agent_price_corrected", extra={"sums": wrong})
+    retry = parse(
+        await ask_model(
+            provider,
+            turn.system,
+            [
+                *turn.conversation,
+                ChatMessage(role="assistant", content=raw),
+                ChatMessage(role="user", content=CORRECT_PRICE.format(sums=", ".join(wrong))),
+            ],
+        )
+    )
+    if retry is not None and not price_problems(retry, allowed):
+        _text(retry, turn)
+        if retry.messages:
+            return retry
+    answer.messages = [
+        m for m in answer.messages if not price_problems(Answer(messages=[m]), allowed)
+    ]
+    return answer if answer.messages else None
+
+
+def _safety(answer: Answer, turn: Turn) -> None:
+    """7. The last word: an emergency gets the doctor's emergency line,
+    whatever the model wrote and the stages before added; a complaint about
+    the clinic goes to a person."""
+    if turn.emergency and not any(EMERGENCY_SAID.search(m) for m in answer.messages):
+        lines = emergency_lines(turn.profile)
+        line = lines.get(turn.script or "uz-latn") or lines.get("uz-latn")
+        if line:
+            logger.warning("agent_emergency_net")
+            answer.messages = [line]
+            answer.cards = []
+            answer.handoff = True
+    if COMPLAINT_ABOUT_US.search(turn.user_message):
+        answer.handoff = True
+
+
+def _cards_and_payment(answer: Answer, turn: Turn) -> None:
+    """6. The picture cards, the lead and the card number, in this order."""
+    # A price said goes with its card: "30 000 000 so'm" in words, and the
+    # prosthesis card under it -- the model forgot it a time in twenty.
+    priced = card_prices(turn.profile)
+    for _, value in price_guard.amounts(" ".join(answer.messages)):
+        card = priced.get(int(value))
+        if card is not None and card not in answer.cards:
+            answer.cards.append(card)
+    # An operation's card goes with a price: asked by the patient, or said in
+    # the reply. "Varikotsele operatsiyasini qilasizlarmi?" gets no card.
+    patient = [str(t["content"]) for t in turn.history if t.get("role") == "user"]
+    price_asked = price_guard.asks_price(turn.user_message, patient[-1:]) or bool(
+        price_guard.amounts(" ".join(answer.messages))
+    )
+    if not price_asked:
+        answer.cards = [c for c in answer.cards if not c.startswith("op:")]
+    # A lead only with a whole number: "+998 90 12" is asked again, not sent on.
+    if answer.lead is not None:
+        number = phone_check.read(answer.lead.get("phone", ""))
+        if number is None or number.kind not in (phone_check.UZ, phone_check.FOREIGN):
+            logger.warning("agent_lead_bad_number")
+            answer.lead = None
+    no_card_number_with_operation(answer, turn.user_message)
+    no_card_number_to_a_complaint(answer, turn.user_message)
+    card_only_with_a_booking(answer, turn.user_message)
+    with_card(answer, turn.profile, turn.own, turn.script, turn.user_message)
+    known = {str(i.get("topic")) for i in turn.images}
+    fresh = [c for c in dict.fromkeys(answer.cards) if c in known and c not in turn.cards_sent]
+    answer.cards = fresh[:2]
+
+
+def render(
+    answer: Answer,
+    *,
+    images: Sequence[Mapping[str, Any]],
+    clinic_phone_numbers: str | None,
+    patient_texts: Sequence[str] = (),
+) -> str:
+    """The answer as the rest of the system reads a reply: bubbles split by
+    |||, the cards as [[IMAGE]] markers, the lead as [[CALLBACK]], a
+    hand-over as [[DOCTOR]]."""
+    # The patient's own number may be said back to them ("+998 93 ... ga
+    # qo'ng'iroq qilamiz"); any other number that is not the clinic's goes.
+    theirs = [n for t in patient_texts for n in phone_guard.allowed_numbers(t)]
+    allowed = ", ".join(filter(None, [clinic_phone_numbers or "", *theirs]))
+    text = f" {bubbles.MARKER} ".join(phone_guard.strip(m, allowed) for m in answer.messages)
+    by_topic = {str(i.get("topic")): i for i in images}
+    for topic in answer.cards:
+        image = by_topic[topic]
+        text += f" [[IMAGE:{image['url']}|{image.get('title', '')}]]"
+    if answer.lead:
+        lead = answer.lead
+        note = (lead.get("note") or "AGENT").replace("|", "/").replace("]", ")")[:280]
+        when = (lead.get("when") or "").replace("|", "/").replace("]", ")")[:90]
+        if lead.get("at"):
+            # The paid booking: the time goes in the appointment book. The
+            # callback below stays as the fallback -- it is recorded only
+            # when the booking could not be (app.workers.tasks).
+            name = ((answer.known or {}).get("name") or "").replace("|", "/").replace("]", ")")
+            visit = (answer.known or {}).get("visit")
+            if visit in ("online", "clinic"):
+                note = booking_notice.with_place(note, online=visit == "online")[:280]
+            # An empty name would break the marker's shape; "bemor" is read
+            # back as no name (app.services.booking.PLACEHOLDER_NAMES).
+            text += f" [[BOOK:{lead['at']}|{name[:80].strip() or 'bemor'}|{lead['phone']}|{note}]]"
+        text += (
+            f" [[CALLBACK:{lead['phone']}|{note}|{when}]]"
+            if when
+            else (f" [[CALLBACK:{lead['phone']}|{note}]]")
+        )
+    if answer.handoff:
+        text += " [[DOCTOR]]"
+    return text.strip()

@@ -415,6 +415,19 @@ def _schedule_settings(facts: Mapping[str, str]) -> dict[str, Any]:
             out[_SCHEDULE_FACTS[fact]] = clock[fact].strftime("%H:%M")
     if len(clock) == 2 and clock["WORK_START"] >= clock["WORK_END"]:
         raise TemplateError("WORK_START must be before WORK_END")
+    if "EVENING_HOURS" in facts:
+        # "19:00–22:00": the evening online window the appointment book
+        # accepts a booking in (app.services.appointment.Schedule.in_evening).
+        bounds = re.findall(r"\d{1,2}:\d{2}", facts["EVENING_HOURS"])
+        try:
+            first, last = (time.fromisoformat(f"{int(b[:-3]):02d}{b[-3:]}") for b in bounds)
+        except ValueError:
+            raise TemplateError(
+                f"EVENING_HOURS: {facts['EVENING_HOURS']!r} -- write it like \"19:00–22:00\""
+            ) from None
+        if first >= last:
+            raise TemplateError("EVENING_HOURS: the start must be before the end")
+        out["evening_start"], out["evening_end"] = f"{first:%H:%M}", f"{last:%H:%M}"
     if "SLOT_MINUTES" in facts:
         try:
             minutes = int(facts["SLOT_MINUTES"])

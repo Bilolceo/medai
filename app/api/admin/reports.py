@@ -29,7 +29,7 @@ from app.models.appointment import Appointment, AppointmentStatus
 from app.models.conversation import Conversation
 from app.models.message import Message, MessageSender
 from app.models.operator import Operator
-from app.models.patient_media import PatientMedia
+from app.models.patient_media import MediaKind, PatientMedia
 from app.models.user import User
 from app.services.appointment import CLINIC_TIMEZONE
 from app.services.complaints import CATEGORIES, UNKNOWN, categorise, is_enquiry, patient_words
@@ -229,6 +229,9 @@ async def _figures(
         await session.execute(
             select(func.count(func.distinct(PatientMedia.user_id))).where(
                 PatientMedia.tenant_id == tenant_id,
+                # Photos, as the card says: every shared reel used to count,
+                # 917 "photo patients" in a month that had 14 (2026-12-15).
+                PatientMedia.kind == MediaKind.IMAGE,
                 PatientMedia.created_at >= since,
                 PatientMedia.created_at < until,
             )

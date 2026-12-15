@@ -37,11 +37,25 @@ class Schedule:
     work_end: time = time(17, 0)
     # date.weekday() numbers: Monday is 0, Sunday is 6.
     work_days: frozenset[int] = frozenset({0, 1, 2, 3, 4, 5})
+    # An evening online consultation outside the day's hours (Dr Sultonbek:
+    # 19:00-22:00, Monday to Saturday). Never offered as a free slot -- the
+    # patient names the time inside it -- but a time agreed in it can be
+    # booked, at any minute. None: the clinic has no evening.
+    evening_start: time | None = None
+    evening_end: time | None = None
 
     def is_open(self, local: datetime) -> bool:
         """Whether the clinic is seeing patients at this local moment."""
         return local.weekday() in self.work_days and (
             self.work_start <= local.time() < self.work_end
+        )
+
+    def in_evening(self, local: datetime) -> bool:
+        """Whether this local moment is inside the evening online window."""
+        if self.evening_start is None or self.evening_end is None:
+            return False
+        return local.weekday() in self.work_days and (
+            self.evening_start <= local.time() < self.evening_end
         )
 
     def day_slots(self, local_date: date) -> Iterator[datetime]:
@@ -70,7 +84,9 @@ WORK_DAYS = DEFAULT_SCHEDULE.work_days
 
 # Where a clinic's own week is kept, in Tenant.settings: "work_days" as ISO
 # weekday numbers (1 is Monday, 7 is Sunday -- the numbers people write),
-# "work_start" and "work_end" as "HH:MM", "slot_minutes" as a number. Set by
+# "work_start" and "work_end" as "HH:MM", "slot_minutes" as a number, and
+# "evening_start" / "evening_end" ("HH:MM", both or neither) for an evening
+# online window. Set by
 # scripts/apply_template.py or the dashboard; an unset or unreadable value
 # falls back to DEFAULT_SCHEDULE for that field alone, and says so in the log,
 # so a typo in one field cannot close the clinic.
@@ -149,9 +165,25 @@ def schedule_from(settings: Mapping[str, Any]) -> Schedule:
         else:
             days = parsed_days
 
+    evening_start = evening_end = None
+    if "evening_start" in settings or "evening_end" in settings:
+        first = _parse_time(settings.get("evening_start"))
+        last = _parse_time(settings.get("evening_end"))
+        if first is None or last is None or first >= last:
+            bad.append("evening")
+        else:
+            evening_start, evening_end = first, last
+
     if bad:
         logger.warning("schedule_setting_ignored", extra={"fields": bad})
-    return Schedule(slot_minutes=minutes, work_start=start, work_end=end, work_days=days)
+    return Schedule(
+        slot_minutes=minutes,
+        work_start=start,
+        work_end=end,
+        work_days=days,
+        evening_start=evening_start,
+        evening_end=evening_end,
+    )
 
 
 def schedule_for(tenant: Tenant | None) -> Schedule:
@@ -257,9 +289,12 @@ def is_within_working_hours(scheduled_at: datetime, schedule: Schedule = DEFAULT
     wrong.
     """
     local = _to_local(scheduled_at)
-    if not schedule.is_open(local):
-        return False
     if local.second or local.microsecond:
+        return False
+    if schedule.in_evening(local):
+        # The evening online window: any whole minute the patient agreed.
+        return True
+    if not schedule.is_open(local):
         return False
     minutes_since_open = (local.hour * 60 + local.minute) - (
         schedule.work_start.hour * 60 + schedule.work_start.minute

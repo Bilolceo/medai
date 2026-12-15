@@ -24,8 +24,12 @@ from app.models.conversation import Conversation
 from app.models.knowledge_base import KnowledgeBase
 from app.models.lead import Lead, LeadStatus
 from app.models.operator import Operator
+from app.models.tenant import Tenant
+from app.models.user import User
 from app.repositories.appointment import AppointmentRepository
+from app.repositories.conversation import ConversationRepository
 from app.repositories.doctor import DoctorRepository
+from app.services import booking_notice, doctor_telegram, payments
 from app.services.appointment import (
     CLINIC_TIMEZONE,
     UNASSIGNED_DOCTOR_NAME,
@@ -40,6 +44,7 @@ from app.services.appointment import (
     create_appointment,
     notify_patient_of_cancellation,
     record_outcome,
+    schedule,
 )
 from app.services.sheets import AppointmentRow, mirror_appointment
 
@@ -60,7 +65,9 @@ SOURCE_GROUPS: dict[str, frozenset[str]] = {
 ANALYTICS_DAYS = 14
 
 
-def _out(appointment: Appointment) -> AppointmentOut:
+def _out(
+    appointment: Appointment, tenant: Tenant | None = None, *, patient_told: bool | None = None
+) -> AppointmentOut:
     return AppointmentOut(
         id=appointment.id,
         scheduled_at=appointment.scheduled_at,
@@ -71,7 +78,27 @@ def _out(appointment: Appointment) -> AppointmentOut:
         notes=appointment.notes,
         status=appointment.status,
         source=appointment.source,
+        awaits_payment=payments.awaits_payment(tenant, appointment),
+        patient_told=patient_told,
     )
+
+
+async def _settle(
+    session: AsyncSession, appointment: Appointment, settings: Settings, operator: Operator
+) -> AppointmentOut:
+    """The payment is there: the booking confirmed, the patient written to, and
+    the doctor told on Telegram -- the same as ✅ in the bot."""
+    patient = await session.get(User, appointment.user_id) if appointment.user_id else None
+    paid = await doctor_telegram.settle_payment(
+        session, doctor_telegram.Booking(appointment, patient), settings, operator.name
+    )
+    if paid is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu qabul allaqachon tasdiqlangan yoki bekor qilingan",
+        )
+    told = None if paid.outcome == payments.OVER else paid.outcome == payments.TOLD
+    return _out(appointment, patient_told=told)
 
 
 def _day_bounds_utc(local_date: date) -> tuple[datetime, datetime]:
@@ -109,7 +136,8 @@ async def list_appointments(
     if source:
         wanted = SOURCE_GROUPS.get(source, frozenset({source}))
         appointments = [a for a in appointments if a.source in wanted]
-    return [_out(appointment) for appointment in appointments]
+    tenant = await session.get(Tenant, get_current_tenant())
+    return [_out(appointment, tenant) for appointment in appointments]
 
 
 @router.post(
@@ -122,6 +150,7 @@ async def create(
     payload: AppointmentCreate,
     operator: Operator = Depends(require_patient_access),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> AppointmentOut:
     doctor_name = UNASSIGNED_DOCTOR_NAME
     if payload.doctor_id is not None:
@@ -130,17 +159,32 @@ async def create(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shifokor topilmadi")
         doctor_name = doctor.name
 
+    conversation = None
+    if payload.conversation_id is not None:
+        conversation = await ConversationRepository(session).get(payload.conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Suhbat topilmadi")
+
     repo = AppointmentRepository(session)
+    notes = payload.notes
+    if payload.online is not None:
+        # The evening hours are online only, whatever was picked in the form.
+        evening = (await schedule(repo)).in_evening(
+            payload.scheduled_at.astimezone(CLINIC_TIMEZONE)
+        )
+        notes = booking_notice.with_place(notes, online=payload.online or evening)
     try:
         appointment = await create_appointment(
             repo,
             scheduled_at=payload.scheduled_at,
             source="operator",
+            user_id=conversation.user_id if conversation else None,
+            conversation_id=conversation.id if conversation else None,
             patient_name=payload.patient_name,
             patient_phone=payload.patient_phone,
             doctor_id=payload.doctor_id,
             doctor_name=doctor_name,
-            notes=payload.notes,
+            notes=notes,
         )
     except SlotAlreadyBookedError:
         raise HTTPException(
@@ -160,6 +204,10 @@ async def create(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Bemor ismi kerak"
         ) from None
 
+    if payload.paid:
+        # Not committed in between: a booking seen unconfirmed for a second
+        # would be announced twice.
+        return await _settle(session, appointment, settings, operator)
     await session.commit()
     return _out(appointment)
 
@@ -249,12 +297,22 @@ async def confirm(
     appointment_id: uuid.UUID,
     operator: Operator = Depends(require_patient_access),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> AppointmentOut:
     """Records that somebody spoke to the patient. The slot stays held —
     confirming does not change what the time is booked for.
+
+    A booking the patient paid for is confirmed by its payment: they are told,
+    and so is the doctor.
     """
     repo = AppointmentRepository(session)
     appointment = await _load(session, appointment_id)
+    if appointment.status == AppointmentStatus.CANCELLED:
+        # Pressed on a page opened before it was cancelled: its time may
+        # already be somebody else's.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu qabul bekor qilingan")
+    if payments.awaits_payment(await session.get(Tenant, get_current_tenant()), appointment):
+        return await _settle(session, appointment, settings, operator)
     await confirm_appointment(repo, appointment)
     await session.commit()
     await _mirror(appointment)

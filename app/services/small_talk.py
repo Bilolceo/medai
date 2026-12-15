@@ -127,6 +127,32 @@ def is_acknowledgement(text: str) -> bool:
     return len(words) <= _MAX_ACK_WORDS and all(word in _ACK_WORDS for word in words)
 
 
+# "Xup raxmat malumot uchun", "Rahmad", "Тшунарли рахмат": thanks, with the
+# few words people put round it. Only for what a person has to look at --
+# what the bot says back is is_acknowledgement's business.
+_THANKS = re.compile(r"^(?:ra[hx]+m[ae][td]+|ра[хҳ]м[ае]т|спасибо|спс|благодарю)$")
+_AROUND_THANKS = frozenset(
+    {
+        "xup", "xo'p", "malumot", "malumotlar", "uchun", "javob", "javobingiz", "kottakon",
+        "kattakon", "aka", "oka", "doktor", "doktr", "opa", "sizlarga", "oldindan", "katta",
+        "hammasi", "tshunarli",
+        "хўп", "хуб", "маълумот", "малумот", "учун", "жавоб", "каттакон", "ака", "ока", "доктор",
+        "сизларга", "олдиндан", "тшунарли", "за", "ответ", "информацию", "вам",
+    }
+)  # fmt: skip
+
+
+def is_thanks(text: str) -> bool:
+    """Only a thank-you: nothing in it for anybody at the clinic to answer."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > 60 or "?" in stripped or _DIGIT.search(stripped):
+        return False
+    words = _WORD.findall(_APOSTROPHES.sub("", stripped.lower()))
+    return any(_THANKS.match(word) for word in words) and all(
+        _THANKS.match(word) or word in _ACK_WORDS or word in _AROUND_THANKS for word in words
+    )
+
+
 def is_emoji_only(text: str) -> bool:
     stripped = (text or "").strip()
     return bool(stripped) and not _WORD.search(stripped) and not _DIGIT.search(stripped)

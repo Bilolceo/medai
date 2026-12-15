@@ -19,6 +19,7 @@ from app.models.lead import Lead, LeadStatus
 from app.models.message import Message, MessageSender
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.services import message_labels
 from app.services.weekly_report import _ACKNOWLEDGEMENT, OLD_WAITING, _is_words
 
 # How long a patient waits on a person before the doctor is told. Operators
@@ -90,6 +91,41 @@ def _asks(sender: str, content: str) -> bool:
     return not (len(stripped) <= 30 and _ACKNOWLEDGEMENT.match(stripped))
 
 
+async def _left_hanging(
+    session: AsyncSession, conversation: Conversation, since: datetime
+) -> str | None:
+    """What the patient last said, when the assistant promised them a person
+    and nobody from the clinic has written since; None when there is nothing
+    to chase.
+
+    "Doktor ko'rib, shu yerda javob beradi" is the assistant's own last word,
+    so the chat never looked like one waiting: a patient who had paid asked why
+    nobody called, and the doctor was not told (live, 2026-12-15)."""
+    rows = (
+        await session.execute(
+            select(Message.sender, Message.content, Message.created_at)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.created_at.desc())
+            .limit(40)
+        )
+    ).all()
+    if any(sender == MessageSender.OPERATOR and at > since for sender, _content, at in rows):
+        return None
+    theirs = [
+        (content or "", at) for sender, content, at in rows if sender == MessageSender.PATIENT
+    ]
+    if not theirs:
+        return None
+    # A voice message is answered "yozib yuboring"; once they have written,
+    # the assistant has it.
+    began = next((content for content, at in theirs if at <= since + timedelta(seconds=5)), "")
+    wrote_after = any(at > since + timedelta(seconds=5) and _is_words(c) for c, at in theirs)
+    if began.startswith(message_labels.VOICE) and wrote_after:
+        return None
+    said = next((c for c, _at in theirs if _asks(MessageSender.PATIENT, c)), theirs[0][0])
+    return said.strip()
+
+
 async def waiting_chats(
     session: AsyncSession, tenant: Tenant, now: datetime, *, longer_than: timedelta
 ) -> tuple[list[WaitingChat], int]:
@@ -104,12 +140,17 @@ async def waiting_chats(
     old = 0
     for conversation, name, username, sender, content, _at in rows:
         since = conversation.needs_doctor_since
-        if since is None or now - since < longer_than or not _asks(sender, content):
+        if since is None or now - since < longer_than:
+            continue
+        said: str | None = content.strip() if _asks(sender, content) else None
+        if said is None and sender == MessageSender.BOT and now - since <= OLD_WAITING:
+            said = await _left_hanging(session, conversation, since)
+        if said is None:
             continue
         if now - since > OLD_WAITING:
             old += 1
             continue
-        chats.append(WaitingChat(conversation.id, _who(name, username), since, content.strip()))
+        chats.append(WaitingChat(conversation.id, _who(name, username), since, said))
     chats.sort(key=lambda chat: chat.since)
     return chats, old
 

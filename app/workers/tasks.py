@@ -301,7 +301,8 @@ async def process_inbound_message(
                 llm_provider=llm_provider,
             )
             if turn_result.silent:
-                # A 👍 or "rahmat" that closed the exchange: nothing to send.
+                # A 👍 or "rahmat" that closed the exchange, or a turn the
+                # agent handed to a person (flagged): nothing to send.
                 await session.commit()
                 return
             reply = turn_result.reply
@@ -1336,8 +1337,18 @@ async def _notify_doctor_of_media(
             if conversation_id is not None
             else None
         )
+        # After the payment too: whatever else the patient sends is shown with
+        # the visit they are coming for.
+        visit = (
+            await doctor_telegram.visit_of(session, tenant_id, conversation_id)
+            if conversation_id is not None and offer is None
+            else None
+        )
         await doctor_telegram.notify_patient_media(
-            session, tenant_id, media, patient_media.caption(patient, len(media), offer, verdict)
+            session,
+            tenant_id,
+            media,
+            patient_media.caption(patient, len(media), offer, verdict, visit),
         )
     except Exception:  # noqa: BLE001
         logger.exception("patient_media_notify_failed")
@@ -1843,25 +1854,26 @@ async def answer_comment(
                 await session.commit()
 
             answered_in_direct = False
-            try:
-                await instagram.send_private_reply(
-                    access_token=access_token,
-                    comment_id=comment_id,
-                    text=reply,
-                    sender_igsid=channel.external_id,
-                )
-                answered_in_direct = True
-            except Exception:  # noqa: BLE001 - the public line must still go out
-                logger.exception("comment_private_reply_failed")
-            else:
-                if inbound is not None:
-                    await record_outbound_message(
-                        session,
-                        conversation_id=inbound.conversation_id,
-                        channel_type=str(channel.type),
+            if reply:  # empty: the agent had no answer, the public line only
+                try:
+                    await instagram.send_private_reply(
+                        access_token=access_token,
+                        comment_id=comment_id,
                         text=reply,
+                        sender_igsid=channel.external_id,
                     )
-                    await session.commit()
+                    answered_in_direct = True
+                except Exception:  # noqa: BLE001 - the public line must still go out
+                    logger.exception("comment_private_reply_failed")
+                else:
+                    if inbound is not None:
+                        await record_outbound_message(
+                            session,
+                            conversation_id=inbound.conversation_id,
+                            channel_type=str(channel.type),
+                            text=reply,
+                        )
+                        await session.commit()
 
             with suppress(Exception):
                 await instagram.reply_to_comment(

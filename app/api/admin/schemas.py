@@ -51,6 +51,10 @@ class SessionInfo(BaseModel):
     # leads and the appointment book are mirrored there, and the dashboard
     # links to it. None when no sheet is set up.
     sheet_url: str | None = None
+    # The bot writes from the doctor's own rules and services (app.services.agent):
+    # the questions, rules, doctors and address edited on the dashboard do not
+    # reach it, and those screens say so.
+    agent_bot: bool = False
 
 
 # --- conversations ---------------------------------------------------------
@@ -170,6 +174,12 @@ class AppointmentOut(BaseModel):
     notes: str | None
     status: str
     source: str
+    # Booked by the assistant and paid for by the patient's own word: somebody
+    # has to look at the receipt.
+    awaits_payment: bool = False
+    # Answered by the two calls that confirm a payment: whether the patient
+    # could be written to. None everywhere else, and for a visit already past.
+    patient_told: bool | None = None
 
 
 class AppointmentCreate(BaseModel):
@@ -178,6 +188,13 @@ class AppointmentCreate(BaseModel):
     patient_phone: str | None = None
     doctor_id: uuid.UUID | None = None
     notes: str | None = None
+    # Booked from a patient's receipt: their conversation, so that they can be
+    # written to, and where the visit is.
+    conversation_id: uuid.UUID | None = None
+    online: bool | None = None
+    # The receipt has been checked: the booking is confirmed at once, and the
+    # patient and the doctor are told.
+    paid: bool = False
 
     _check = field_validator("patient_name")(_not_blank)
 

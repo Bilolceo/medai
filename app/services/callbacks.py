@@ -65,6 +65,22 @@ class CallbackRequest:
     when: str | None = None
 
 
+def with_warning(reply: str, warning: str) -> str:
+    """The callback marker's reason with `warning` put first -- so the call
+    request the clinic gets says why it is a call and not a booking."""
+    match = CALLBACK_MARKER.search(reply)
+    if match is None:
+        return reply
+    clean = warning.replace("|", "/").replace("]", ")")
+    reason = (match.group("reason") or "").strip()
+    combined = f"{clean} -- {reason}" if reason else clean
+    when = (match.group("when") or "").strip()
+    marker = f"[[CALLBACK:{match.group('phone').strip()}|{combined[:MAX_REASON]}" + (
+        f"|{when}]]" if when else "]]"
+    )
+    return reply[: match.start()] + marker + reply[match.end() :]
+
+
 def extract(reply: str) -> tuple[str, CallbackRequest | None]:
     """The reply with any callback marker removed, and the request it made."""
     match = CALLBACK_MARKER.search(reply)

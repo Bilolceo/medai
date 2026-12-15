@@ -12,7 +12,7 @@ from app.core.session import Session
 from app.core.tenant_context import get_current_tenant
 from app.models.operator import Operator
 from app.models.tenant import Tenant
-from app.services import branding
+from app.services import agent, branding
 
 router = APIRouter(prefix="/api/admin", tags=["Admin — Session"])
 
@@ -52,4 +52,5 @@ async def current_session(
             if (sheet_id := get_settings().google_sheets_spreadsheet_id)
             else None
         ),
+        agent_bot=agent.profile_of(tenant.settings or {}) is not None,
     )

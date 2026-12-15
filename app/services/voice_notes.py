@@ -17,7 +17,7 @@ from app.models.message import MessageSender
 from app.models.tenant import Tenant
 from app.repositories.message import MessageRepository
 from app.services import message_labels
-from app.services.language import reply_script
+from app.services.language import clear_script, reply_script
 
 REPLIES = {
     "uz-latn": (
@@ -53,11 +53,17 @@ async def replies(session: AsyncSession) -> dict[str, str]:
 async def reply_for(session: AsyncSession, conversation_id: uuid.UUID) -> str:
     """The fixed reply, in the script this patient has been writing in."""
     lines = await replies(session)
-    for message in reversed(await MessageRepository(session).list_recent(conversation_id, 20)):
-        if (
-            message.sender == MessageSender.PATIENT
-            and not message_labels.is_label(message.content)
-            and not message.content.startswith("💬")
-        ):
-            return lines[reply_script(message.content)]
-    return lines["uz-latn"]
+    said = [
+        message.content
+        for message in reversed(await MessageRepository(session).list_recent(conversation_id, 20))
+        if message.sender == MessageSender.PATIENT
+        and not message_labels.is_label(message.content)
+        and not message.content.startswith("💬")
+    ]
+    # The script most of their messages are in, the newest on a tie: one
+    # "Кыргызстан Г.Ош" reads as Russian, and a patient writing Uzbek was
+    # answered "Извините, голосовое …" (live, 2026-12-15).
+    clear = [script for text in said if (script := clear_script(text)) is not None]
+    if clear:
+        return lines[max(clear, key=clear.count)]
+    return lines[reply_script(said[0])] if said else lines["uz-latn"]

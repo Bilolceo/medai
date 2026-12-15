@@ -28,14 +28,18 @@ from app.models.appointment import AppointmentStatus
 from app.models.lead import LeadStatus
 from app.models.message import MessageSender
 from app.models.operator import Operator
+from app.models.patient_media import MediaKind, PatientMedia
 from app.rag.embeddings import EMBEDDING_DIMENSIONS, EmbeddingProvider
 from app.repositories.appointment import AppointmentRepository
 from app.repositories.doctor import DoctorRepository
 from app.repositories.knowledge_document import KnowledgeDocumentRepository
 from app.repositories.lead import LeadRepository
+from app.repositories.message import MessageRepository
 from app.repositories.operator import OperatorRepository
 from app.services.appointment import CLINIC_TIMEZONE, is_within_working_hours
 from tests.conftest import Seed
+
+AsTenant = Callable[[UUID], AbstractContextManager[None]]
 
 
 class FakeEmbeddingProvider(EmbeddingProvider):
@@ -1868,3 +1872,45 @@ async def test_changing_the_password_ends_the_sessions_opened_under_the_old_one(
 
     _login_as(client, seed.a.operator)
     assert (await client.get("/api/admin/conversations/counts")).status_code == 200
+
+
+async def test_the_dashboard_knows_the_bot_does_not_read_its_settings(
+    client: httpx.AsyncClient, seed: Seed, db_session: AsyncSession
+) -> None:
+    _login_as(client, seed.a.operator)
+    assert (await client.get("/api/admin/session")).json()["agent_bot"] is False
+    seed.tenant_a.settings = {"agent_profile": "sultonbek"}
+    await db_session.commit()
+    assert (await client.get("/api/admin/session")).json()["agent_bot"] is True
+
+
+async def test_an_unseen_receipt_is_counted_apart_from_the_photos(
+    client: httpx.AsyncClient, seed: Seed, db_session: AsyncSession, as_tenant: AsTenant
+) -> None:
+    now = datetime.now(UTC)
+    with as_tenant(seed.tenant_a.id):
+        for minutes in (0, 10):  # a photo of the complaint, then the receipt
+            db_session.add(
+                PatientMedia(
+                    tenant_id=seed.tenant_a.id,
+                    user_id=seed.a.user.id,
+                    conversation_id=seed.a.conversation.id,
+                    kind=MediaKind.IMAGE,
+                    source_url="https://example.test/photo",
+                    created_at=now + timedelta(minutes=minutes),
+                )
+            )
+        card = await MessageRepository(db_session).create(
+            conversation_id=seed.a.conversation.id,
+            sender=MessageSender.BOT,
+            content="Karta: 8600 0000 0000 0000",
+            channel="instagram",
+        )
+        card.created_at = now + timedelta(minutes=5)
+        await db_session.commit()
+    seed.a.operator.role = "operator"
+    await db_session.commit()
+    _login_as(client, seed.a.operator)
+    (receipts,) = (await client.get("/api/admin/media?receipts=true&only_unseen=true")).json()
+    (photos,) = (await client.get("/api/admin/media?only_unseen=true")).json()
+    assert (receipts["unseen"], photos["unseen"]) == (1, 2)

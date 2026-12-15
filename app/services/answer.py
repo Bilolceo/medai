@@ -356,6 +356,14 @@ def _recent_replies(history: Sequence[ChatMessage] | None) -> tuple[str, ...]:
     return tuple(text[:_MAX_RECENT_REPLY_CHARS] for text in own[-_MAX_RECENT_REPLIES:])
 
 
+async def agent_profile(session: AsyncSession) -> str | None:
+    """The clinic's agent profile (app.services.agent), or None for a clinic
+    on the scripted flow. A clinic with one has every reply written by the
+    agent alone: no scripted flow, and none of the older reply filters."""
+    tenant = await session.get(Tenant, get_current_tenant())
+    return agent.profile_of(tenant.settings if tenant is not None else {})
+
+
 async def generate_answer(
     session: AsyncSession,
     user_message: str,
@@ -366,11 +374,15 @@ async def generate_answer(
     patient: Profile | None = None,
     long_gap: bool = False,
     situation: str | None = None,
+    about: str = "",
 ) -> str:
     """Ask the model to answer the patient, with the clinic's facts in hand.
 
     `situation` is added to the system prompt as it stands, for a message
     that did not arrive as an ordinary chat line (a comment under a post).
+
+    `about` is for a clinic on the agent: the days things were said on, the
+    visit already booked (app.services.agent.moment).
 
     `history` is the conversation's earlier turns, oldest first. Callers get
     it from app.services.conversation.context_for_reply, which already
@@ -386,7 +398,8 @@ async def generate_answer(
     tenant = await session.get(Tenant, tenant_id)
 
     # A clinic with an agent profile: the model writes the reply from the
-    # doctor's rules and services (app.services.agent) -- no scripted flow.
+    # doctor's rules and services (app.services.agent) -- no scripted flow,
+    # not even when the agent has no answer ("" then).
     agent_settings = tenant.settings if tenant is not None else {}
     profile = agent.profile_of(agent_settings)
     if profile is not None:
@@ -408,6 +421,7 @@ async def generate_answer(
                     slots=slots,
                     images=images,
                     script=conversation_script(history, user_message),
+                    about=about,
                 )
             except Exception:  # noqa: BLE001 - the patient still gets an answer
                 # OpenAI down, out of credit, a timeout: the scripted flow answers
@@ -434,7 +448,11 @@ async def generate_answer(
             )
             logger.info("agent_reply", extra={"reply": reply[:300], "cards": decided.cards})
             return reply
+        # Nothing from the older pipeline in its place: its scripted lines
+        # are not the doctor's template (2026-12-09). The caller hands this
+        # turn to a person (app.services.turn).
         logger.warning("agent_no_answer")
+        return ""
 
     knowledge = await retrieve_knowledge(
         session, user_message, embedding_provider=embedding_provider

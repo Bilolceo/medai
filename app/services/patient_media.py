@@ -27,13 +27,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.instagram.client import GRAPH_API_BASE_URL
 from app.core.config import get_settings
 from app.core.encryption import DecryptionError, decrypt
-from app.models.message import MessageSender
-from app.models.patient_media import MediaKind, PatientMedia
+from app.models.message import Message, MessageSender
+from app.models.patient_media import MediaKind, PatientMedia, PatientMediaStatus
 from app.models.user import User
 from app.repositories.channel import ChannelRepository
 from app.repositories.message import MessageRepository
@@ -110,10 +111,6 @@ async def awaiting_payment(session: AsyncSession, conversation_id: uuid.UUID) ->
     acknowledged since (2026-11-22: with only the last three looked at, two
     questions about the visit after the card made the receipt "a result") -- a photo now
     is the receipt. None otherwise."""
-    from sqlalchemy import select
-
-    from app.models.message import Message
-
     since = datetime.now(UTC) - _RECEIPT_WINDOW
     last = (
         (
@@ -142,6 +139,58 @@ async def awaiting_payment(session: AsyncSession, conversation_id: uuid.UUID) ->
         if _CARD.search(content):
             return content
     return None
+
+
+async def receipt_ids(session: AsyncSession, media: Sequence[PatientMedia]) -> set[uuid.UUID]:
+    """Which of these photos are payment receipts: sent within three days
+    after the clinic gave the card number in that conversation -- the same
+    rule the patient is answered by (awaiting_payment)."""
+    conversations = {m.conversation_id for m in media if m.conversation_id is not None}
+    if not conversations:
+        return set()
+    cards = (
+        await session.execute(
+            select(Message.conversation_id, Message.created_at).where(
+                Message.conversation_id.in_(conversations),
+                Message.sender != MessageSender.PATIENT,
+                Message.content.op("~")(r"[0-9]{4} ?[0-9]{4} ?[0-9]{4} ?[0-9]{4}"),
+            )
+        )
+    ).all()
+    given: dict[uuid.UUID, list[datetime]] = {}
+    for conversation_id, created_at in cards:
+        given.setdefault(conversation_id, []).append(created_at)
+    return {
+        m.id
+        for m in media
+        if m.conversation_id is not None
+        and any(
+            card <= m.created_at <= card + _RECEIPT_WINDOW
+            for card in given.get(m.conversation_id, [])
+        )
+    }
+
+
+async def mark_receipts_seen(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """The payment is confirmed: this patient's receipts need no more looking
+    at. Their other photos -- an analysis, a complaint -- still do."""
+    unseen = (
+        (
+            await session.execute(
+                select(PatientMedia).where(
+                    PatientMedia.user_id == user_id,
+                    PatientMedia.kind == MediaKind.IMAGE,
+                    PatientMedia.status == PatientMediaStatus.NEW,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    receipts = await receipt_ids(session, unseen)
+    for photo in unseen:
+        if photo.id in receipts:
+            photo.status = PatientMediaStatus.REVIEWED
 
 
 def _receipt_note(offer: str) -> str:
@@ -753,7 +802,10 @@ def caption(
     count: int,
     receipt_for: str | None = None,
     verdict: "receipt_check.Verdict | None" = None,
+    visit: str | None = None,
 ) -> str:
+    """What goes with the photo on Telegram. `receipt_for` is the message that
+    gave the card; `visit` the booking of a patient who already has one."""
     who = "Bemor"
     if patient is not None:
         if patient.name and patient.username:
@@ -764,7 +816,8 @@ def caption(
             who = patient.name
     photos = "rasm" if count == 1 else f"{count} ta rasm"
     base = get_settings().public_base_url
-    link = f"\n🖥 Dashboard → Rasm yuborganlar: {base.rstrip('/')}/admin/" if base else ""
+    screen = "To'lov cheklari" if receipt_for else "Rasmlar"
+    link = f"\n🖥 Dashboard → {screen}: {base.rstrip('/')}/admin/" if base else ""
     if receipt_for:
         ai = (
             "\n" + receipt_check.note(verdict, expected_last4=card_last4(receipt_for))
@@ -773,6 +826,9 @@ def caption(
         )
         return (
             f"💳 TO'LOV CHEKI -- tekshiring\n👤 {who}\n🗓 {_receipt_note(receipt_for)}{ai}\n"
-            f"✅ To'lov to'g'ri bo'lsa, bemorga yozilganini tasdiqlang.{link}"
+            "✅ To'lov to'g'ri bo'lsa, qabul xabaridagi «✅ To'lov keldi» tugmasini yoki "
+            f"dashboardda «To'lovni tasdiqlash»ni bosing.{link}"
         )
+    if visit:
+        return f"📷 Qabulga yozilgan bemor {photos} yubordi\n👤 {who}\n🗓 {visit}{link}"
     return f"📷 Bemor tomonidan {photos} yuborildi\n👤 {who}{link}"

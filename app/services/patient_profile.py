@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
 from app.rag.llm import ChatMessage
+from app.services.complaints import categorise
 from app.services.conversation_signals import looks_like_a_greeting
 
 logger = logging.getLogger(__name__)
@@ -82,17 +83,21 @@ def normalise_phone(text: str) -> str | None:
 _SAYS_THEIR_NAME = re.compile(
     # "ismim aslida Asadbek" — the correction word belongs to the sentence,
     # not to the name, and a patient called "aslida Asadbek" is nobody.
-    r"(?:mening\s+)?is[mi]\w*\s+(?:aslida\s+|—|-|:)?\s*"
+    # "Ismoil Karimov" is a name, not "ism" and a name after it.
+    r"(?:mening\s+)?\bis(?:i?m)(?:im|i)?\s+(?:aslida\s+|—|-|:)?\s*"
     r"(?P<name>[^\W\d_][\w'’ʻʼ`-]*(?:\s+[^\W\d_][\w'’ʻʼ`-]*){0,3})"
-    r"|мен(?:инг)?\s+исм\w*\s+(?P<cyr>[^\W\d_][\w'’ʻʼ`-]*(?:\s+[^\W\d_][\w'’ʻʼ`-]*){0,3})"
+    r"|(?:мен(?:инг)?\s+)?\bисм(?:им|и)?\s+(?P<cyr>[^\W\d_][\w'’ʻʼ`-]*(?:\s+[^\W\d_][\w'’ʻʼ`-]*){0,3})"
     r"|меня\s+зовут\s+(?P<ru>[^\W\d_][\w'’ʻʼ`-]*(?:\s+[^\W\d_][\w'’ʻʼ`-]*){0,3})",
     re.IGNORECASE,
 )
 
 # The assistant's own question, so that the message after it can be read as
-# the answer to it.
+# the answer to it. "Ismim D." is the assistant's introduction, not a question:
+# it made the first thing every patient wrote their name ("манзил каерда",
+# "Narxi qancha" -- 21 of the 30 names stored by 2026-12-15).
 _ASKED_FOR_A_NAME = re.compile(
-    r"\bis[mi]\w*|\bfamiliya\w*|\bf\.?i\.?sh\b|исм\w*|фамили\w*|\bимя\b|\bзовут\b",
+    r"\bis(?:i?m)(?!im\b)\w*|\bfamiliya\w*|\bf\.?i\.?sh\b|\bисм(?!им\b)\w*|фамили\w*|\bимя\b"
+    r"|(?<!меня )\bзовут\b",
     re.IGNORECASE,
 )
 
@@ -138,9 +143,59 @@ _ERRAND_WORDS = re.compile(
 )
 
 
+# A sentence about oneself, the doctor or the operation, in words that no name
+# contains. Read word by word: "Iymona" and "Saidman" stay names.
+_SENTENCE_WORD = re.compile(
+    r"(?:men|man|mani|meni|mening|manga|menga|siz|sizni|szni|sizga|biz|bu|shu|nima|nega|qanday|qanaqa"
+    r"|qancha|qayer\w*|qachon|qaysi|bor|yoshim|yosh|ukam|akam|manzil(?:i|ni|ingiz|iz|lar)?|doktor\w*|doctor\w*|jarroh\w*"
+    r"|nar[xh]\w*|shikoyat\w*|rasm(?:i|im|ni|lar)?|\w{3,}rasmi|klinika\w*|kasal\w*|davo\w*|dori\w*|avval\w*|hech|xech"
+    r"|мен|ман|мани|мени|менинг|манга|менга|сиз|сизни|сизга|биз|бу|шу|нима|нега|қандай|кандай|қанақа"
+    r"|канака|қанча|канча|қаер\w*|каер\w*|қачон|качон|қайси|кайси|бор|ёшим|ёш|укам|акам|манзил(?:и|ни|ингиз|из|лар)?"
+    r"|доктор\w*|нар[хҳ]\w*|шикоят\w*|расм(?:и|им|ни|лар)?|клиника\w*|касал\w*|даво\w*|дори\w*|аввал\w*|ҳеч|хеч"
+    r"|огри\w*|оғри\w*|керак\w*|мумкин\w*|бўлад\w*|булад\w*|қабул\w*|кабул\w*|ёзил\w*|операци\w*"
+    r"|импла\w*|impla\w*|inpla\w*|протез\w*|protez\w*"
+    # What else people answer with: a time, a place, a promise to write.
+    r"|kechki|kechqurun|kunduzi|ertalab|ertaga|bugun|keyin|hozir\w*|online|onlayn|telefon\w*|qiling"
+    r"|xo'p|xop|hop|katta|yaxshi\w*|yo'q|yoq|qoshiq|toshi|buyrak\w*"
+    r"|кечки|кечқурун|кечкурун|кундузи|эрталаб|эртага|бугун|кейин|ҳозир\w*|хозир\w*|онлайн|телефон\w*"
+    r"|хўп|хоп|катта|яхши\w*|йўқ|йук|тоши|буйрак\w*|анонимно"
+    r"|[tт][oaоа](?:sh|ш)[kк][eе][nн][tт]|samarqand|самарқанд|самарканд|buxoro|бухоро|farg'?ona|фар[гғ]она"
+    r"|andijon|андижон|namangan|наманган|xorazm|хоразм|jizzax|жиззах|termiz|термиз|nukus|нукус"
+    r"|qozog'?iston|қозоғистон|казахстан|qirg'?iziston|қирғизистон|кыргызстан"
+    r"|я|мне|меня|мой|моя|как|какой|каков\w*|где|когда|сколько|цена|цены|адрес|после|это|у"
+    # Verbs and questions by their endings, long enough to spare "Vadim",
+    # "Sulaymon" and "Sami".
+    r"|\w{3,}(?:aman|аман)|\w{4,}(?:dim|дим|япти|yapti|япман|yapman|ardim|ардим|larmi|лами|ларми|майди|maydi)"
+    r"|\w{2,}(?:mayman|майман|moqchi\w*|моқчи\w*|мокчи\w*))",
+    re.IGNORECASE,
+)
+# "Azizbek buxorodanman": the name, and where they are from.
+_FROM_A_PLACE = re.compile(
+    r"\s*\b\w{3,}(?:dan|дан|тан|tan)(?:\s*(?:man|ман|мын|miz|миз))\s*$|\s*\b\w{3,}(?:lik|лик)(?:man|ман)\s*$",
+    re.IGNORECASE,
+)
+# "Jasur ismim": the same sentence the other way round.
+_ISMIM_LAST = re.compile(r"\s+(?:ismim|исмим)\s*$", re.IGNORECASE)
+_PATRONYMIC = re.compile(
+    r"\b(?:o'?g'?li|ugli|qizi|kizi|ўғли|угли|қизи|кизи|оглы|кызы)$", re.IGNORECASE
+)
+
+
+def _only_the_name(text: str) -> str:
+    return _ISMIM_LAST.sub("", _FROM_A_PLACE.sub("", text)).strip(" ,.-—\n")
+
+
 def looks_like_a_name(text: str) -> bool:
     stripped = text.strip().rstrip(".!,")
     if _ERRAND_WORDS.search(stripped):
+        return False
+    words = re.sub(r"[‘’ʻʼ`]", "'", stripped).split()
+    if any(_SENTENCE_WORD.fullmatch(word) for word in words) or _FROM_A_PLACE.search(stripped):
+        return False
+    # Name, surname and father's name; a fourth word only with "o'g'li" or "qizi".
+    if len(words) > 3 and not _PATRONYMIC.search(" ".join(words)):
+        return False
+    if categorise([stripped]):  # "Ерта бушаниш", "Имплант куйиш"
         return False
     if not stripped or len(stripped) > _MAX_NAME_LENGTH:
         return False
@@ -247,6 +302,7 @@ def read_turn(message: str, *, asked_for_name: bool) -> Found:
     said = _SAYS_THEIR_NAME.search(message)
     if said is not None:
         name = said.group("name") or said.group("cyr") or said.group("ru")
+        name = _only_the_name(name or "")
         if name and looks_like_a_name(name):
             return Found(name=name.strip(), phone=phone, corrects=corrects, language=language)
 
@@ -269,7 +325,7 @@ def read_turn(message: str, *, asked_for_name: bool) -> Found:
             run = _PHONE_RUN.search(message)
             if run is not None:
                 without_number = message.replace(run.group(0), " ")
-        candidate = without_number.strip(" ,.-—\n")
+        candidate = _only_the_name(without_number.strip(" ,.-—\n"))
         if looks_like_a_name(candidate):
             return Found(name=candidate, phone=phone, corrects=corrects, language=language)
         # "Asadbek Risqiyev, qabulga yozilmoqchiman" -- the name and then the

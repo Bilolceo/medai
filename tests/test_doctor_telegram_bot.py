@@ -150,16 +150,25 @@ async def test_the_doctor_sees_the_closing_buttons_the_viewer_does_not() -> None
     assert "🚫 Kunni yopish" not in labels(viewer)
 
 
-async def test_the_menu_is_four_buttons(db_session: AsyncSession, seed: Seed) -> None:
+async def test_the_menu_is_what_each_person_does(db_session: AsyncSession, seed: Seed) -> None:
     api = FakeAPI()
     await dt.handle_update(api, db_session, seed.tenant_a, _message(1, DOCTOR))
     keyboard = api.sent[-1][2]["keyboard"]
     assert [b["text"] for row in keyboard for b in row] == [
-        dt.BTN_LIST,
+        dt.BTN_TODAY,
+        dt.BTN_NEXT,
+        dt.BTN_ADD,
         dt.BTN_LEADS,
         dt.BTN_REPORT,
-        dt.BTN_STATUS,
     ]
+    # Somebody who only looks has nothing to add.
+    await dt.handle_update(api, db_session, seed.tenant_a, _message(5, ASSISTANT))
+    keyboard = api.sent[-1][2]["keyboard"]
+    assert dt.BTN_ADD not in [b["text"] for row in keyboard for b in row]
+    # Phones still showing the older menu keep working.
+    for old in (dt.BTN_LIST, dt.BTN_STATUS, "/holat"):
+        await dt.handle_update(api, db_session, seed.tenant_a, _message(1, DOCTOR, old))
+        assert "Doktor paneli" not in api.texts()[-1]
 
 
 def test_a_long_message_is_cut_at_a_line_rather_than_refused() -> None:

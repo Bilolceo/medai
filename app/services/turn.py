@@ -23,10 +23,13 @@ from app.models.appointment import Appointment
 from app.rag.embeddings import EmbeddingProvider
 from app.rag.llm import ChatMessage, LLMProvider
 from app.repositories.appointment import AppointmentRepository
-from app.services import greeting, handoff, patient_profile, small_talk
-from app.services.answer import generate_answer
+from app.services import agent, greeting, handoff, patient_profile, small_talk
+from app.services.agent.moment import what_happened
+from app.services.answer import agent_profile, generate_answer
 from app.services.booking import extract as extract_booking
 from app.services.booking import settle as settle_booking
+from app.services.booking import settle_agreed
+from app.services.callbacks import with_warning
 from app.services.conversation import hours_since_last_contact
 
 logger = logging.getLogger(__name__)
@@ -97,8 +100,17 @@ async def respond(
 
     gap_hours = await hours_since_last_contact(session, conversation_id, now=datetime.now(UTC))
     long_gap = gap_hours is not None and gap_hours >= 24
-    plan = small_talk.plan(message, list(history or []), long_gap=long_gap)
-    if plan.silent:
+    # A clinic on the agent: the agent alone decides what is said, and when
+    # nothing is -- the older layers (small talk, the greeting tidy) are for
+    # the scripted flow and would undo the doctor's rules ("rahmat" is
+    # answered "Sog' bo'ling!", the receipt reminded once).
+    on_agent = await agent_profile(session) is not None
+    if on_agent:
+        silent, note = agent.stays_silent(message, list(history or [])), None
+    else:
+        plan = small_talk.plan(message, list(history or []), long_gap=long_gap)
+        silent, note = plan.silent, plan.note
+    if silent:
         logger.info("turn_left_unanswered", extra={"conversation_id": str(conversation_id)})
         return TurnResult(reply="", silent=True)
 
@@ -118,12 +130,36 @@ async def respond(
         # desk greets somebody back who wrote yesterday, and stops doing
         # that only within one sitting. See PatientState.long_gap.
         long_gap=long_gap,
-        situation=plan.note,
+        situation=note,
+        about=(
+            await what_happened(session, conversation_id, user_id, datetime.now(UTC))
+            if on_agent
+            else ""
+        ),
     )
-    reply = _greet_where_it_belongs(reply, message=message, history=history, long_gap=long_gap)
+    if on_agent and not reply:
+        # The agent had no answer: a person answers this one.
+        await handoff.flag(session, conversation_id)
+        logger.warning("turn_handed_to_a_person", extra={"conversation_id": str(conversation_id)})
+        return TurnResult(reply="", silent=True, needs_doctor=True)
+    if not on_agent:
+        reply = _greet_where_it_belongs(reply, message=message, history=history, long_gap=long_gap)
 
     appointment: Appointment | None = None
-    if resolved.booking_enabled:
+    if on_agent:
+        # The agent books only the time a patient paid for; anything that
+        # cannot be written goes to the clinic as a call, said why.
+        reply, appointment, problem = await settle_agreed(
+            AppointmentRepository(session),
+            reply,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            source=source,
+            patient_name=profile.name,
+        )
+        if problem is not None:
+            reply = with_warning(reply, f"⚠️ Qabul yozilmadi: {problem}")
+    elif resolved.booking_enabled:
         reply, appointment = await settle_booking(
             AppointmentRepository(session),
             reply,

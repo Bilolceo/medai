@@ -37,7 +37,14 @@ CATEGORIES: tuple[Category, ...] = (
         "stones",
         "Buyrak toshi, buyrak og'rig'i",
         _stems(
-            r"tosh(?!kent)", r"buyra[kg]", r"буйрак", r"тош\b", r"почк", r"камн", r"камен", r"колик"
+            r"tosh(?!kent|mat|p[ou']|mur|ev|temir|boy|bek|mir)",
+            r"buyra[kg]",
+            r"буйрак",
+            r"тош\b",
+            r"почк",
+            r"камн",
+            r"камен",
+            r"колик",
         ),
     ),
     Category(
@@ -56,10 +63,87 @@ CATEGORIES: tuple[Category, ...] = (
             r"эрекц",
             r"потенц",
             r"эректил",
-            r"tez\s+tugat",
+            r"импотен",
+            r"impoten",
+            r"\bturm(?:ay|iy|adi)",
+            r"\bтурм(?:ай|ий|ади)",
+            r"turishi(?:da)?\s+(?:muammo|yomon|sust)",
+            r"туриши(?:да)?\s+(?:муаммо|ёмон|суст)",
+            r"bo'?shash",
+            r"бўшашиб|бушашиб",
+        ),
+    ),
+    # What most of an andrologist's patients write about; without these 97 in
+    # a hundred were "Aniqlanmagan" (the report, 2026-12-15).
+    Category(
+        "premature",
+        "Erta bo'shanish",
+        _stems(
+            r"(?:tez|erta|tezda)\s+(?:bo'?sh[ao]n|bow[ao]n|bush[ao]n|tuga|tash[al])",
+            r"(?:тез|эрта|ерта|тезда)\s+(?:б[ўуо]ш[ао]н|туга|таш[ал])",
             r"eyakul",
             r"эякул",
             r"семяизверж",
+            r"быстро\s+конча",
+        ),
+    ),
+    Category(
+        "implant",
+        "Falloprotez (implant)",
+        _stems(
+            r"i[mn]p[iu]?l[ai]n?t",
+            r"\bimpla\b",
+            r"pr[ao]t[ei]z",
+            r"pirat[ei]z",
+            r"и[мн]п[иу]?л[аи]н?т",
+            r"\bимпла\b",
+            r"пр[ао]т[еи]з",
+            r"пират[еи]з",
+        ),
+    ),
+    Category(
+        "enlargement",
+        "Kattalashtirish, uzaytirish",
+        _stems(
+            r"k[ao]tt?a(?:la|r|y)\w*t[ie]r",
+            r"katta\s+qil",
+            r"uza[yi]t[ie]r",
+            r"uzart",
+            r"uzunla",
+            r"qalinla",
+            r"semirt",
+            r"(?:olat|asbob|azo|a'zo)\w*\s+(?:juda\s+)?kich",
+            r"kichkina|kichikro",
+            r"ligament",
+            r"к[ао]тт?а(?:ла|р|й)\w*т[иы]р",
+            r"к[ао]тта\s+қ?к?ил",
+            r"уза[йи]т[иы]р",
+            r"узарт",
+            r"уз[уи]нла",
+            r"[қк]алинла",
+            r"семирт",
+            r"й[ўуо][ғг]онла",
+            r"кичкина|кичикро",
+            r"лигамент",
+            r"увелич",
+            r"удлин",
+            r"утолщ",
+        ),
+    ),
+    Category(
+        "hormones",
+        "Sport, steroid, gormonlar",
+        _stems(
+            r"g[ao]rmon",
+            r"г[ао]рмон",
+            r"test[eo]st[eo]r",
+            r"т[еи]стост[еи]р",
+            r"steroid",
+            r"стероид",
+            r"anabol",
+            r"анабол",
+            r"\bkurs(?:da|dan|\s+payt|\s+qil)",
+            r"\bкурс(?:да|дан|\s+пайт|\s+қил)",
         ),
     ),
     Category(
@@ -169,7 +253,10 @@ ENQUIRY = re.compile(
 
 # Lines the system itself appends to an appointment's notes (see
 # app.services.doctor_telegram) -- not the patient's words.
-_SYSTEM_NOTES = re.compile(r"^Doktor bu (kuni|vaqtda) qabul qila olmadi\.?$", re.MULTILINE)
+_SYSTEM_NOTES = re.compile(
+    r"^(?:Doktor bu (?:kuni|vaqtda) qabul qila olmadi\.?|To'lov (?:tasdiqlandi: |kelmadi -- ).*)$",
+    re.MULTILINE,
+)
 
 
 def patient_words(text: str | None) -> str:

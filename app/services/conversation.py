@@ -33,6 +33,7 @@ from app.repositories.conversation import OPEN_STATUS, ConversationRepository
 from app.repositories.message import MessageRepository
 from app.repositories.user import UserRepository
 from app.services import bubbles, promo_images
+from app.services.small_talk import is_thanks
 
 # How much of a conversation is replayed to the LLM. Counted in messages,
 # both sides included.
@@ -202,6 +203,7 @@ async def register_inbound_message(
     # anybody to answer, so it pins nothing.
     if (
         wants_a_person
+        and not is_thanks(text)
         and not conversation.is_bot_enabled
         and conversation.needs_doctor_since is None
     ):

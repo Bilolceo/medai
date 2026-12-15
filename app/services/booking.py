@@ -48,6 +48,7 @@ from sqlalchemy import select
 from app.models.appointment import Appointment, AppointmentStatus
 from app.repositories.appointment import AppointmentRepository
 from app.repositories.doctor import DoctorRepository
+from app.services import booking_notice
 from app.services.appointment import (
     CLINIC_TIMEZONE,
     DEFAULT_SCHEDULE,
@@ -59,6 +60,7 @@ from app.services.appointment import (
     is_within_working_hours,
     schedule,
 )
+from app.services.doctor_template import to_cyrillic
 from app.services.patient_profile import looks_like_a_name, normalise_phone
 
 logger = logging.getLogger(__name__)
@@ -464,3 +466,123 @@ async def settle(
         slot,
     )
     return text, appointment
+
+
+# Why a paid booking could not be written, for the clinic -- the patient is
+# never told by code: they paid, and a person sorts it out with them.
+AGREED_PAST = "vaqt o'tib ketgan"
+AGREED_DAY_OFF = "doktor bu kuni ishlamaydi"
+AGREED_OFF_HOURS = "ish vaqtidan tashqari"
+AGREED_TAKEN = "bu vaqt band"
+AGREED_FAILED = "texnik xato"
+
+
+def _same_person(one: str | None, other: str | None) -> bool:
+    """Whether two names can be one patient: the first name, in either
+    alphabet. An unknown name can be anybody's."""
+    first, second = (to_cyrillic(n or "").casefold().split() for n in (one, other))
+    return not first or not second or first[0] == second[0]
+
+
+async def _same_visit(
+    repo: AppointmentRepository, conversation_id: uuid.UUID, slot: datetime, name: str | None
+) -> Appointment | None:
+    """The booking this marker is about, if the conversation already has it.
+
+    Only a visit still ahead: last month's booking stays "scheduled" when
+    nobody closes it, and a patient who comes back is making a new one. And
+    only this person's: somebody booking a brother from the same chat pays
+    for a second visit, and must not lose the first.
+    """
+    ahead = (
+        (
+            await repo.session.execute(
+                select(Appointment)
+                .where(
+                    Appointment.conversation_id == conversation_id,
+                    Appointment.status.in_(ACTIVE_STATUSES),
+                    Appointment.scheduled_at > datetime.now(UTC),
+                )
+                .order_by(Appointment.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    at_this_time = next((a for a in ahead if a.scheduled_at == slot.astimezone(UTC)), None)
+    return at_this_time or next((a for a in ahead if _same_person(a.patient_name, name)), None)
+
+
+async def settle_agreed(
+    repo: AppointmentRepository,
+    reply: str,
+    *,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    source: str,
+    patient_name: str | None = None,
+) -> tuple[str, Appointment | None, str | None]:
+    """The agent's paid booking: the time the patient agreed and paid for.
+
+    Unlike settle(), nothing is ever added to the patient's reply. They have
+    paid and been told the receipt is being checked; a slot that turns out
+    taken, or a time off the book, is for a person to sort out with them --
+    so it comes back as a problem (one of the AGREED_* lines) and the caller
+    turns the reply's callback marker into the clinic's call request. The
+    booking is held as SCHEDULED until somebody confirms the payment
+    (app.services.doctor_telegram).
+    """
+    text, slot, marked_name = extract(reply)
+    if slot is None:
+        return text, None, None
+    phone, reason = marker_details(reply)
+    if slot <= datetime.now(UTC):
+        return text, None, AGREED_PAST
+    if slot.date() in await days_off(repo):
+        return text, None, AGREED_DAY_OFF
+    week = await schedule(repo)
+    if not is_within_working_hours(slot, week):
+        return text, None, AGREED_OFF_HOURS
+    if week.in_evening(slot):
+        # The evening window is online only, whatever the note left out.
+        reason = booking_notice.with_place(reason, online=True)
+
+    existing = await _same_visit(repo, conversation_id, slot, marked_name)
+    if existing is not None:
+        _record_details(existing, phone, reason)
+        moved = await _move(repo, existing, slot, marked_name)
+        if moved.scheduled_at != slot.astimezone(UTC):
+            return text, None, AGREED_TAKEN
+        return text, moved, None
+
+    doctors = await DoctorRepository(repo.session).list_active()
+    try:
+        doctor_id, doctor_name = await assign_doctor(repo, doctors, slot.astimezone(UTC))
+        appointment = await create_appointment(
+            repo,
+            scheduled_at=slot.astimezone(UTC),
+            source=source,
+            doctor_id=doctor_id,
+            doctor_name=doctor_name,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            patient_name=marked_name or patient_name,
+            patient_phone=phone,
+            notes=reason,
+        )
+    except SlotAlreadyBookedError:
+        holder = await repo.get_active_at(slot.astimezone(UTC))
+        if holder is not None and holder.conversation_id == conversation_id:
+            return text, holder, None
+        logger.warning("agreed_slot_taken conversation_id=%s slot=%s", conversation_id, slot)
+        return text, None, AGREED_TAKEN
+    except Exception:
+        logger.exception("agreed_booking_failed conversation_id=%s slot=%s", conversation_id, slot)
+        return text, None, AGREED_FAILED
+    logger.warning(
+        "agreed_booking_created appointment_id=%s conversation_id=%s slot=%s",
+        appointment.id,
+        conversation_id,
+        slot,
+    )
+    return text, appointment, None

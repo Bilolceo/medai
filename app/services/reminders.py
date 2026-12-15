@@ -27,13 +27,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.base import ChannelAdapter
 from app.core.tenant_context import reset_current_tenant, set_current_tenant
-from app.models.appointment import ACTIVE_STATUSES, Appointment
+from app.models.appointment import ACTIVE_STATUSES, Appointment, AppointmentStatus
 from app.models.message import MessageSender
+from app.models.tenant import Tenant
 from app.models.user import User
 from app.services import language
 from app.services.appointment import CLINIC_TIMEZONE, UNASSIGNED_DOCTOR_NAME
@@ -145,9 +146,24 @@ def _due_windows(
         for window in REMINDER_WINDOWS
         if not getattr(appointment, window.flag) and remaining <= window.lead_time
     ]
+    # "Ertaga" is only true the day before: a visit booked this morning for
+    # this afternoon is past that reminder too, though two hours are not up.
+    today = now.astimezone(CLINIC_TIMEZONE).date()
+    if appointment.scheduled_at.astimezone(CLINIC_TIMEZONE).date() == today:
+        late = [window for window in due if window.lead_time >= timedelta(hours=24)]
+        due = [window for window in due if window not in late]
+        return (due[-1], [*late, *due[:-1]]) if due else (None, late)
     if not due:
         return None, []
     return due[-1], due[:-1]
+
+
+def mark_told(appointment: Appointment, now: datetime) -> None:
+    """The patient has just been told the day and time (the payment
+    confirmation): every reminder already due would only repeat it."""
+    for window in REMINDER_WINDOWS:
+        if appointment.scheduled_at - now <= window.lead_time:
+            setattr(appointment, window.flag, True)
 
 
 def _message(appointment: Appointment, window: ReminderWindow, script: str = "uz-latn") -> str:
@@ -194,8 +210,17 @@ async def _pending(session: AsyncSession, now: datetime) -> Sequence[tuple[Appoi
     stmt = (
         select(Appointment, User)
         .join(User, Appointment.user_id == User.id)
+        .join(Tenant, Appointment.tenant_id == Tenant.id)
         .where(
             Appointment.status.in_(ACTIVE_STATUSES),
+            # A clinic that takes a prepayment has told the patient "chek
+            # tekshirilgach yozilasiz": until somebody confirms the payment
+            # (app.services.doctor_telegram) there is no visit to remind of.
+            or_(
+                Appointment.status == AppointmentStatus.CONFIRMED,
+                Appointment.source == "operator",
+                func.coalesce(Tenant.settings["agent_profile"].astext, "") == "",
+            ),
             Appointment.scheduled_at > now,
             Appointment.scheduled_at <= horizon,
             unsent,
@@ -227,6 +252,11 @@ async def send_due_reminders(
     for appointment, patient in await _pending(session, current):
         to_send, expired = _due_windows(appointment, current)
         if to_send is None:
+            for window in expired:
+                setattr(appointment, window.flag, True)
+                skipped += 1
+            if expired:
+                await session.commit()
             continue
 
         token = set_current_tenant(appointment.tenant_id)

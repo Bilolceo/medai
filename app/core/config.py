@@ -165,6 +165,9 @@ class Settings(BaseSettings):
     # Handles (or numeric Telegram ids) that may look but not cancel: an
     # assistant who answers the phone, not the person who closes the day.
     doctor_telegram_viewers: str = Field(default="", alias="DOCTOR_TELEGRAM_VIEWERS")
+    # Handles that run the desk: they confirm a payment and add a booking, but
+    # do not close the doctor's day or cancel confirmed patients.
+    doctor_telegram_admins: str = Field(default="", alias="DOCTOR_TELEGRAM_ADMINS")
 
     @property
     def owner_rule_recipient_usernames(self) -> list[str]:
@@ -340,6 +343,7 @@ class Settings(BaseSettings):
         "doctor_telegram_bot_token",
         "doctor_telegram_usernames",
         "doctor_telegram_viewers",
+        "doctor_telegram_admins",
         "seed_faqs_from",
         "seed_doctors_from",
         "public_base_url",

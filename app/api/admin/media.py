@@ -7,7 +7,7 @@ and marks them seen. A patient with anything unseen sorts to the top.
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
@@ -20,11 +20,12 @@ from app.api.admin.deps import require_patient_access, verify_csrf_header
 from app.api.admin.schemas import AttachmentOut
 from app.core.db import get_db_session
 from app.core.tenant_context import get_current_tenant
-from app.models.message import Message, MessageSender
+from app.models.appointment import Appointment, AppointmentStatus
 from app.models.operator import Operator
 from app.models.patient_media import MediaKind, PatientMedia, PatientMediaStatus
+from app.models.tenant import Tenant
 from app.models.user import User
-from app.services import patient_media
+from app.services import patient_media, payments
 
 router = APIRouter(prefix="/api/admin/media", tags=["Admin — Patient photos"])
 
@@ -37,6 +38,13 @@ class MediaItemOut(BaseModel):
     size_bytes: int | None
 
 
+class ReceiptVisitOut(BaseModel):
+    id: uuid.UUID
+    scheduled_at: datetime
+    patient_name: str | None
+    awaits_payment: bool
+
+
 class MediaPatientOut(BaseModel):
     user_id: uuid.UUID
     conversation_id: uuid.UUID | None
@@ -47,43 +55,47 @@ class MediaPatientOut(BaseModel):
     unseen: int
     last_at: datetime
     items: list[MediaItemOut]
+    # "To'lov cheklari" only: the booking the receipt is for, if there is one.
+    visit: ReceiptVisitOut | None = None
 
 
 class StatusUpdate(BaseModel):
     status: PatientMediaStatus
 
 
-# A receipt: a photo sent within three days after the clinic gave the card
-# number in that conversation -- the same rule the patient is answered by
-# (app.services.patient_media.awaiting_payment).
-_RECEIPT_WINDOW = timedelta(days=3)
-
-
-async def _receipt_ids(session: AsyncSession, media: list[PatientMedia]) -> set[uuid.UUID]:
-    conversations = {m.conversation_id for m in media if m.conversation_id is not None}
-    if not conversations:
-        return set()
-    cards = (
+async def _visits(
+    session: AsyncSession, tenant: Tenant | None, receipts: dict[uuid.UUID, datetime]
+) -> dict[uuid.UUID, ReceiptVisitOut]:
+    """The booking each patient's last receipt is for: a visit after it was
+    sent -- last month's is not what today's money is for -- and of two, the
+    one still waiting on the payment."""
+    rows = (
         await session.execute(
-            select(Message.conversation_id, Message.created_at).where(
-                Message.conversation_id.in_(conversations),
-                Message.sender != MessageSender.PATIENT,
-                Message.content.op("~")(r"[0-9]{4} ?[0-9]{4} ?[0-9]{4} ?[0-9]{4}"),
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == get_current_tenant(),
+                Appointment.user_id.in_(list(receipts)),
+                Appointment.status != AppointmentStatus.CANCELLED,
             )
+            .order_by(Appointment.created_at)
         )
-    ).all()
-    given: dict[uuid.UUID, list[datetime]] = {}
-    for conversation_id, created_at in cards:
-        given.setdefault(conversation_id, []).append(created_at)
-    return {
-        m.id
-        for m in media
-        if m.conversation_id is not None
-        and any(
-            card <= m.created_at <= card + _RECEIPT_WINDOW
-            for card in given.get(m.conversation_id, [])
+    ).scalars()
+    found: dict[uuid.UUID, ReceiptVisitOut] = {}
+    for appointment in rows:
+        assert appointment.user_id is not None  # filtered on it above
+        if appointment.scheduled_at <= receipts[appointment.user_id]:
+            continue
+        waiting = payments.awaits_payment(tenant, appointment)
+        held = found.get(appointment.user_id)
+        if held is not None and held.awaits_payment and not waiting:
+            continue
+        found[appointment.user_id] = ReceiptVisitOut(
+            id=appointment.id,
+            scheduled_at=appointment.scheduled_at,
+            patient_name=appointment.patient_name,
+            awaits_payment=waiting,
         )
-    }
+    return found
 
 
 @router.get("", response_model=list[MediaPatientOut])
@@ -111,7 +123,7 @@ async def list_patients(
 
     if receipts:
         # "To'lov cheklari": only the photos sent after the card was given.
-        wanted = await _receipt_ids(session, [media for media, _ in rows])
+        wanted = await patient_media.receipt_ids(session, [media for media, _ in rows])
         rows = [row for row in rows if row[0].id in wanted]
 
     grouped: dict[uuid.UUID, MediaPatientOut] = {}
@@ -142,6 +154,11 @@ async def list_patients(
         )
 
     patients = list(grouped.values())
+    if receipts and patients:
+        tenant = await session.get(Tenant, get_current_tenant())
+        visits = await _visits(session, tenant, {p.user_id: p.last_at for p in patients})
+        for patient in patients:
+            patient.visit = visits.get(patient.user_id)
     if only_unseen:
         patients = [p for p in patients if p.unseen]
     if q:

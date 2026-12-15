@@ -14,7 +14,8 @@ not cancelling). Four buttons under the chat:
 * 📊 Hisobot -- the last seven days, bot and operators.
 * 🩺 Holat -- is the assistant answering, who is waiting.
 
-Said without being asked: new and moved bookings, call-back requests, a
+Said without being asked: new and moved bookings, a payment somebody has
+confirmed, the photos patients send, call-back requests, a
 patient who has waited on a person for half an hour, the assistant going
 quiet, the morning's list, the Monday report. Each is sent once, and one that
 could not be delivered is tried again rather than lost.
@@ -36,14 +37,14 @@ import html
 import logging
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -54,7 +55,18 @@ from app.models.lead import Lead, LeadStatus
 from app.models.message import Message, MessageSender
 from app.models.tenant import Tenant
 from app.models.user import User
-from app.services import doctor_watch, weekly_report
+from app.rag.llm import ChatMessage
+from app.repositories.appointment import AppointmentRepository
+from app.services import (
+    booking_notice,
+    doctor_watch,
+    message_labels,
+    patient_media,
+    payments,
+    quick_booking,
+    reminders,
+    weekly_report,
+)
 from app.services.appointment import (
     CLINIC_TIMEZONE,
     DAYS_OFF_KEY,
@@ -64,6 +76,7 @@ from app.services.appointment import (
 from app.services.complaints import patient_words
 from app.services.conversation import last_inbound_at, record_outbound_message, reply_context_for
 from app.services.delivery import send_reply
+from app.services.language import conversation_script
 from app.services.sheets import AppointmentRow, mirror_appointment, summarise_problem
 
 logger = logging.getLogger(__name__)
@@ -79,6 +92,12 @@ LEADS_NOTIFIED_UNTIL_KEY = "doctor_telegram_leads_notified_until"
 # Kept here rather than in the button data, because a button that says "the
 # third patient" names somebody else the moment a booking lands before them.
 PICKS_KEY = "doctor_telegram_picks"
+# Per chat: the booking being typed in (app.services.quick_booking).
+ADDING_KEY = "doctor_telegram_adding"
+# Appointment id -> the chat that added it: it has seen the booking saved, and
+# only the others are told.
+ADDED_BY_KEY = "doctor_telegram_added_by"
+EVENING_SENT_KEY = "doctor_telegram_evening_sent"
 # The last day of the week whose report went out, so a week is sent once.
 WEEKLY_SENT_KEY = "doctor_telegram_weekly_sent"
 # Who is who: {"username in lower case": telegram user id}. A handle can be
@@ -87,6 +106,9 @@ USERS_KEY = "doctor_telegram_users"
 # Appointment short id -> the time it was last announced at, so a booking is
 # announced again only when its time moved, not whenever anything touched it.
 ANNOUNCED_KEY = "doctor_telegram_announced"
+# "<appointment short id>:<which confirmation>" -> the visit's time, for every
+# confirmed payment already told.
+PAID_TOLD_KEY = "doctor_telegram_paid_told"
 # Conversation id -> the needs_doctor_since already escalated.
 ESCALATED_KEY = "doctor_telegram_escalated"
 SUMMARY_SENT_KEY = "doctor_telegram_summary_sent"
@@ -98,23 +120,37 @@ BOT_OFF_ALERT_KEY = "doctor_telegram_bot_off_alert"
 GIVE_UP_AFTER = timedelta(hours=6)
 # More than this waiting at once is told as a count, not one message each.
 CATCH_UP_LIMIT = 6
+# Between ✅ and knowing whether the patient could be written to: the notice
+# waits this long to say which, and then goes out without it.
+PAYMENT_SETTLES_WITHIN = timedelta(minutes=1)
+# Between tries to send a photo. A receipt lost to one dropped connection is a
+# payment nobody checks (a first call failed and eight after it did not,
+# production, 2026-12-15).
+PHOTO_RETRY_SECONDS = (1, 4)
 SUMMARY_FROM = time(8, 30)
 SUMMARY_UNTIL = time(12, 0)
+# Tomorrow's patients, once the day is over.
+EVENING_FROM = time(19, 0)
+EVENING_UNTIL = time(22, 0)
 TELEGRAM_TEXT_LIMIT = 4000  # under Telegram's 4096
 
-BTN_LIST = "📋 Qabullar"
+BTN_TODAY = "📋 Bugun"
+BTN_NEXT = "📅 Ertaga"
+BTN_ADD = "➕ Qabul qo'shish"
 BTN_LEADS = "📞 Raqamlar"
 BTN_REPORT = "📊 Hisobot"
+# The older keyboards, still on phones that have not pressed /start since.
+BTN_LIST = "📋 Qabullar"
 BTN_STATUS = "🩺 Holat"
-# The older keyboard, still on phones that have not pressed /start since.
 BTN_DAY_OFF = "🚫 Kunni bekor qilish"
 BTN_PICK = "👤 Bemorni bekor qilish"
 BTN_CLOSED = "🔓 Yopilgan kunlar"
 
 MAIN_KEYBOARD = {
     "keyboard": [
-        [{"text": BTN_LIST}, {"text": BTN_LEADS}],
-        [{"text": BTN_REPORT}, {"text": BTN_STATUS}],
+        [{"text": BTN_TODAY}, {"text": BTN_NEXT}],
+        [{"text": BTN_ADD}, {"text": BTN_LEADS}],
+        [{"text": BTN_REPORT}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -126,6 +162,15 @@ _MONTHS = [
     "yanvar", "fevral", "mart", "aprel", "may", "iyun",
     "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr",
 ]  # fmt: skip
+
+# Somebody who only looks has nothing to add.
+VIEWER_KEYBOARD = {
+    **MAIN_KEYBOARD,
+    "keyboard": [
+        [{"text": BTN_TODAY}, {"text": BTN_NEXT}],
+        [{"text": BTN_LEADS}, {"text": BTN_REPORT}],
+    ],
+}
 
 # Typed rather than tapped: "bugun ishga bora olmayman", "ertaga kelolmayman".
 # Matched loosely, because a match only opens the same confirmation the
@@ -302,23 +347,58 @@ class BotAPI:
         await self._call("deleteWebhook")
 
     async def send_photo(self, chat_id: int, photo: bytes, content_type: str, caption: str) -> None:
+        """The photo; as a file when Telegram will not show it as one (a HEIC,
+        a picture too tall); and the words alone when it takes neither."""
+        for method, field in (("sendPhoto", "photo"), ("sendDocument", "document")):
+            if await self._upload(method, field, chat_id, photo, content_type, caption):
+                return
+        await self.send(chat_id, html.escape(caption))
+
+    async def _upload(
+        self, method: str, field: str, chat_id: int, body: bytes, content_type: str, caption: str
+    ) -> bool:
         # Multipart, so the stored bytes are sent rather than Instagram's
         # signed link, which Telegram's servers may not be allowed to fetch.
-        response = await self._http.post(
-            f"{self._base}/sendPhoto",
-            data={"chat_id": str(chat_id), "caption": caption[:1024]},
-            files={"photo": ("photo", photo, content_type)},
-        )
-        if not response.json().get("ok"):
+        name = f"rasm.{content_type.rpartition('/')[2] or 'jpeg'}"
+        for pause in (*PHOTO_RETRY_SECONDS, None):
+            try:
+                response = await self._http.post(
+                    f"{self._base}/{method}",
+                    data={"chat_id": str(chat_id), "caption": caption[:1024]},
+                    files={field: (name, body, content_type)},
+                )
+                answer = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                # The type only: the exception quotes the URL, and the URL
+                # carries the token.
+                logger.warning(
+                    "doctor_telegram_upload_failed",
+                    extra={"method": method, "error": type(exc).__name__},
+                )
+                if pause is None:
+                    raise
+                await asyncio.sleep(pause)
+                continue
+            if answer.get("ok"):
+                return True
+            retry_after = (answer.get("parameters") or {}).get("retry_after")
+            if pause is not None and isinstance(retry_after, int) and retry_after <= 30:
+                await asyncio.sleep(retry_after + 1)
+                continue
             logger.warning(
                 "doctor_telegram_call_failed",
-                extra={"method": "sendPhoto", "description": response.json().get("description")},
+                extra={"method": method, "description": answer.get("description")},
             )
-            await self.send(chat_id, html.escape(caption))
+            return False
+        return False
 
     async def set_commands(self) -> None:
         await self._call(
-            "setMyCommands", commands=[{"command": "start", "description": "Bosh menyu"}]
+            "setMyCommands",
+            commands=[
+                {"command": "start", "description": "Bosh menyu"},
+                {"command": "holat", "description": "Bot ishlayaptimi, kim kutyapti"},
+            ],
         )
 
 
@@ -326,6 +406,8 @@ class BotAPI:
 
 
 DOCTOR = "doctor"
+# The desk: confirms payments and adds bookings, does not close the day.
+ADMIN = "admin"
 VIEWER = "viewer"
 
 
@@ -336,7 +418,7 @@ def _names(raw: str) -> set[str]:
 async def _authorize(
     session: AsyncSession, tenant: Tenant, user: dict[str, Any], settings: Settings
 ) -> str | None:
-    """DOCTOR, VIEWER, or None for anybody else.
+    """DOCTOR, ADMIN, VIEWER, or None for anybody else.
 
     A handle on the list is tied to the Telegram id that first used it. The
     handle alone is not enough after that: Telegram lets a handle be given up
@@ -348,11 +430,14 @@ async def _authorize(
     if not isinstance(user_id, int):
         return None
     doctors = _names(settings.doctor_telegram_usernames)
+    admins = _names(settings.doctor_telegram_admins)
     viewers = _names(settings.doctor_telegram_viewers)
 
     def role(name: str) -> str | None:
         if name in doctors:
             return DOCTOR
+        if name in admins:
+            return ADMIN
         return VIEWER if name in viewers else None
 
     if role(str(user_id)):
@@ -468,6 +553,45 @@ def _patient_notice(settings: Settings, booking: Booking, *, whole_day: bool) ->
     )
 
 
+async def _message_patient(session: AsyncSession, booking: Booking, text: str) -> str | None:
+    """Send `text` to the booking's patient where they wrote from, and keep it
+    in their conversation. The channel it went over, or None when it could
+    not go -- no patient on record, or outside Instagram's 24-hour window --
+    which is somebody's cue to ring them."""
+    appointment, patient = booking.appointment, booking.patient
+    if patient is None:
+        return None
+    conversation_id = appointment.conversation_id
+    last_seen = await last_inbound_at(session, conversation_id) if conversation_id else None
+    delivered: str | None = None
+    try:
+        delivered = await send_reply(
+            session,
+            channel_id=patient.channel_id,
+            recipient_external_id=patient.external_id,
+            text=text,
+            last_user_message_at=last_seen or appointment.created_at,
+            reply_context=(
+                await reply_context_for(session, conversation_id) if conversation_id else None
+            ),
+        )
+    except Exception:  # noqa: BLE001 - one patient must not stop the rest
+        logger.warning(
+            "doctor_patient_notice_failed",
+            extra={"appointment_id": str(appointment.id)},
+            exc_info=True,
+        )
+    if delivered is not None and conversation_id is not None:
+        await record_outbound_message(
+            session,
+            conversation_id=conversation_id,
+            channel_type=delivered,
+            text=text,
+            sender=MessageSender.BOT,
+        )
+    return delivered
+
+
 async def cancel_bookings(
     session: AsyncSession, bookings: Sequence[Booking], settings: Settings, *, whole_day: bool
 ) -> tuple[list[Booking], list[Booking]]:
@@ -480,39 +604,10 @@ async def cancel_bookings(
     told: list[Booking] = []
     untold: list[Booking] = []
     for booking in bookings:
-        appointment, patient = booking.appointment, booking.patient
-        delivered = None
-        if patient is not None:
-            text = _patient_notice(settings, booking, whole_day=whole_day)
-            conversation_id = appointment.conversation_id
-            last_seen = await last_inbound_at(session, conversation_id) if conversation_id else None
-            try:
-                delivered = await send_reply(
-                    session,
-                    channel_id=patient.channel_id,
-                    recipient_external_id=patient.external_id,
-                    text=text,
-                    last_user_message_at=last_seen or appointment.created_at,
-                    reply_context=(
-                        await reply_context_for(session, conversation_id)
-                        if conversation_id
-                        else None
-                    ),
-                )
-            except Exception:  # noqa: BLE001 - one patient must not stop the rest
-                logger.warning(
-                    "doctor_cancel_notice_failed",
-                    extra={"appointment_id": str(appointment.id)},
-                    exc_info=True,
-                )
-            if delivered is not None and conversation_id is not None:
-                await record_outbound_message(
-                    session,
-                    conversation_id=conversation_id,
-                    channel_type=delivered,
-                    text=text,
-                    sender=MessageSender.BOT,
-                )
+        appointment = booking.appointment
+        delivered = await _message_patient(
+            session, booking, _patient_notice(settings, booking, whole_day=whole_day)
+        )
 
         appointment.status = AppointmentStatus.CANCELLED
         note = (
@@ -536,7 +631,7 @@ async def cancel_bookings(
                 phone=booking.phone,
                 doctor=appointment.doctor_name,
                 channel=appointment.source,
-                client_id=patient.external_id if patient else None,
+                client_id=booking.patient.external_id if booking.patient else None,
                 status=appointment.status,
                 cancel_reason=note,
                 note=patient_words(appointment.notes) or None,
@@ -577,16 +672,24 @@ Screen = tuple[str, dict[str, Any] | None]
 def _home(role: str) -> str:
     text = (
         "👨‍⚕️ <b>Doktor paneli</b>\n\n"
-        "📋 <b>Qabullar</b> — kunlik ro'yxat"
+        "📋 <b>Bugun</b> / 📅 <b>Ertaga</b> — qabullar ro'yxati"
         + (", kunni yopish, bemorni bekor qilish" if role == DOCTOR else "")
         + "\n"
-        "📞 <b>Raqamlar</b> — qo'ng'iroq kutayotganlar\n"
-        "📊 <b>Hisobot</b> — oxirgi 7 kun: bot va operatorlar\n"
-        "🩺 <b>Holat</b> — bot javob beryaptimi, kim kutyapti\n\n"
-        "🔔 O'zi keladi: yangi qabul, qo'ng'iroq so'rovi, 30 daqiqadan beri javob "
-        "kutayotgan bemor, bot to'xtasa ogohlantirish, ertalabki xulosa, dushanba hisoboti."
     )
-    if role != DOCTOR:
+    if role in _DESK:
+        text += (
+            "➕ <b>Qabul qo'shish</b> — telefonda yoki Telegramda yozilgan bemor. "
+            "Tugmasiz ham bo'ladi, shunchaki yozing:\n"
+            f"<code>{quick_booking.EXAMPLE}</code>\n"
+        )
+    text += (
+        "📞 <b>Raqamlar</b> — qo'ng'iroq kutayotganlar\n"
+        "📊 <b>Hisobot</b> — oxirgi 7 kun: bot va operatorlar\n\n"
+        "🔔 O'zi keladi: yangi qabul, qo'ng'iroq so'rovi, 30 daqiqadan beri javob "
+        "kutayotgan bemor, ertalab bugungi va kechqurun ertangi ro'yxat, dushanba hisoboti. "
+        "Bot ishlayotganini tekshirish: /holat"
+    )
+    if role == VIEWER:
         text += "\n\n<i>Sizda faqat ko'rish huquqi bor.</i>"
     return text
 
@@ -620,7 +723,13 @@ def _choose_day(title: str, prefix: str, today: date, *, closed: bool = False) -
 
 
 def _list_screen(
-    day: date, today: date, bookings: list[Booking], closed: bool, *, role: str = DOCTOR
+    day: date,
+    today: date,
+    bookings: list[Booking],
+    closed: bool,
+    *,
+    role: str = DOCTOR,
+    unpaid: Sequence[Booking] = (),
 ) -> Screen:
     head = f"📋 <b>{_day_word(day, today)}gi qabullar</b>\n<i>{_long_date(day)}</i>"
     if closed:
@@ -641,6 +750,12 @@ def _list_screen(
             _btn(f"➡️ {_day_word(other, today)}", f"l:{other.isoformat()}"),
         ]
     ]
+    if role in _DESK:
+        # A payment card scrolled away days ago is found again from its day.
+        rows[:0] = [
+            [_btn(f"💳 {b.local:%H:%M} {b.name[:24]} — to'lovni tekshirish", f"b:{b.short_id}")]
+            for b in list(unpaid)[:10]
+        ]
     if role == DOCTOR:
         actions = [_btn("🚫 Kunni yopish", f"o:{day.isoformat()}")]
         if bookings:
@@ -820,8 +935,90 @@ async def _in_tenant(tenant: Tenant, coro: Any) -> Any:
 
 # Buttons that change something about the doctor's day, or the patients on it.
 _DOCTOR_ONLY_KINDS = {"o", "O", "p", "t", "r"}
+# Buttons that run the desk: the doctor's and the administrator's.
+_DESK_KINDS = {"y", "n", "N", "b", "a"}
+_DESK = {DOCTOR, ADMIN}
+_DESK_ONLY_ANSWER = "Sizda faqat ko'rish huquqi bor"
 _DOCTOR_ONLY_DATA = {"m:off", "m:pick", "m:closed", "c:ask", "c:do", "c:back"}
 _DOCTOR_ONLY_ANSWER = "Bu amal faqat doktor uchun"
+
+
+async def _day_view(session: AsyncSession, tenant: Tenant, day: date, role: str) -> Screen:
+    today = datetime.now(CLINIC_TIMEZONE).date()
+    bookings = await _in_tenant(tenant, bookings_on(session, tenant.id, day))
+    return _list_screen(
+        day,
+        today,
+        bookings,
+        day in days_off_from(tenant.settings),
+        role=role,
+        unpaid=[b for b in bookings if payments.awaits_payment(tenant, b.appointment)],
+    )
+
+
+# --- adding a booking -------------------------------------------------------------
+
+
+def _adding(tenant: Tenant, chat_id: int) -> quick_booking.Draft | None:
+    drafts = tenant.settings.get(ADDING_KEY) or {}
+    return quick_booking.load(drafts.get(str(chat_id)), datetime.now(UTC))
+
+
+async def _keep_adding(
+    session: AsyncSession, tenant: Tenant, chat_id: int, draft: quick_booking.Draft | None
+) -> None:
+    drafts = dict(tenant.settings.get(ADDING_KEY) or {})
+    if draft is None:
+        if drafts.pop(str(chat_id), None) is None:
+            return
+    else:
+        drafts[str(chat_id)] = draft.stored()
+    await _remember(session, tenant, **{ADDING_KEY: drafts})
+
+
+async def _adding_view(
+    session: AsyncSession,
+    tenant: Tenant,
+    chat_id: int,
+    draft: quick_booking.Draft,
+    problem: str | None = None,
+) -> Screen:
+    draft, screen = await quick_booking.screen(
+        AppointmentRepository(session), draft, datetime.now(UTC), problem
+    )
+    await _keep_adding(session, tenant, chat_id, draft)
+    return screen
+
+
+async def _adding_press(
+    session: AsyncSession, tenant: Tenant, chat_id: int, action: str
+) -> tuple[Screen, str | None]:
+    """One button of a booking being added: what to show, and the notice."""
+    now = datetime.now(UTC)
+    if action == "x":
+        await _keep_adding(session, tenant, chat_id, None)
+        return ("✖️ <i>Qabul qo'shilmadi.</i>", None), None
+    draft = _adding(tenant, chat_id)
+    if draft is None and action != "new":
+        # Saved already (a second tap), or left for hours.
+        return (
+            f"Bu qabul yakunlangan yoki eskirgan. Yangisi uchun «{BTN_ADD}» ni bosing.",
+            None,
+        ), None
+    draft = draft or quick_booking.start(now)
+    if action != "save":
+        draft = quick_booking.press(draft, action, now)
+        return await _adding_view(session, tenant, chat_id, draft), None
+    repo = AppointmentRepository(session)
+    appointment, problem = await quick_booking.save(repo, draft, now)
+    if appointment is None:
+        return await _adding_view(session, tenant, chat_id, draft, problem), "Saqlanmadi"
+    added = dict(tenant.settings.get(ADDED_BY_KEY) or {})
+    added[appointment.id.hex[:12]] = chat_id
+    await _remember(session, tenant, **{ADDED_BY_KEY: added})
+    await _keep_adding(session, tenant, chat_id, None)
+    await _mirror(Booking(appointment, None))
+    return quick_booking.saved_screen(draft, appointment.id, schedule_for(tenant)), "Saqlandi"
 
 
 async def _leads_view(session: AsyncSession, tenant: Tenant, role: str) -> Screen:
@@ -880,6 +1077,9 @@ async def _on_callback(
     kind, _, arg = data.partition(":")
     if role != DOCTOR and (kind in _DOCTOR_ONLY_KINDS or data in _DOCTOR_ONLY_DATA):
         await api.answer_callback(callback["id"], _DOCTOR_ONLY_ANSWER)
+        return
+    if role not in _DESK and kind in _DESK_KINDS:
+        await api.answer_callback(callback["id"], _DESK_ONLY_ANSWER)
         return
 
     async def show(screen: Screen) -> None:
@@ -944,6 +1144,47 @@ async def _on_callback(
             )
         return
 
+    if kind == "a":
+        screen, notice = await _in_tenant(tenant, _adding_press(session, tenant, chat_id, arg))
+        await api.answer_callback(callback["id"], notice)
+        await show(screen)
+        return
+
+    if kind in {"y", "n", "N", "b"}:
+        booking = await _in_tenant(tenant, _booking_by_short_id(session, tenant, arg))
+        if booking is None:
+            await api.answer_callback(callback["id"], "Bu qabul topilmadi")
+            return
+        status = booking.appointment.status
+        if status != AppointmentStatus.SCHEDULED:
+            # Pressed on a second phone, or twice: say what happened, change nothing.
+            await api.answer_callback(
+                callback["id"],
+                (
+                    "Bu qabul allaqachon tasdiqlangan"
+                    if status == AppointmentStatus.CONFIRMED
+                    else "Bu qabul allaqachon bekor qilingan"
+                ),
+            )
+            return
+        by = _who(callback.get("from") or {})
+        if kind == "y":
+            await api.answer_callback(callback["id"], "Tasdiqlanyapti…")
+            await show(await _in_tenant(tenant, confirm_payment(session, booking, settings, by)))
+            # This chat has the confirmed card before it; only the others are told.
+            seen = dict(tenant.settings.get(ADDED_BY_KEY) or {})
+            await _remember(session, tenant, **{ADDED_BY_KEY: {**seen, arg: chat_id}})
+        elif kind == "n":
+            await api.answer_callback(callback["id"])
+            await show(_unpaid_question(booking, today))
+        elif kind == "N":
+            await api.answer_callback(callback["id"], "Bekor qilindi")
+            await show(await _in_tenant(tenant, cancel_unpaid(session, booking, by)))
+        else:
+            await api.answer_callback(callback["id"])
+            await show(await _in_tenant(tenant, _payment_card(session, booking, today)))
+        return
+
     if kind in {"l", "o", "O", "p", "r"}:
         day = parse_day()
         if day is None:
@@ -951,10 +1192,7 @@ async def _on_callback(
             return
         if kind == "l":
             await api.answer_callback(callback["id"])
-            bookings = await _in_tenant(tenant, bookings_on(session, tenant.id, day))
-            await show(
-                _list_screen(day, today, bookings, day in days_off_from(tenant.settings), role=role)
-            )
+            await show(await _day_view(session, tenant, day, role))
         elif kind == "o":
             await api.answer_callback(callback["id"])
             bookings = await _in_tenant(tenant, bookings_on(session, tenant.id, day))
@@ -1034,6 +1272,14 @@ async def _on_callback(
     await api.answer_callback(callback["id"])
 
 
+_MENU = frozenset(
+    {
+        BTN_TODAY, BTN_NEXT, BTN_ADD, BTN_LEADS, BTN_REPORT,
+        BTN_LIST, BTN_STATUS, BTN_DAY_OFF, BTN_PICK, BTN_CLOSED,
+    }
+)  # fmt: skip
+
+
 async def handle_update(
     api: BotAPI, session: AsyncSession, tenant: Tenant, update: dict[str, Any]
 ) -> None:
@@ -1061,18 +1307,36 @@ async def handle_update(
 
     await _remember_chat(session, tenant, chat_id)
     text = (message.get("text") or "").strip()
+    keyboard = VIEWER_KEYBOARD if role == VIEWER else MAIN_KEYBOARD
+    contact = message.get("contact") or {}
+    if contact.get("phone_number"):
+        # A contact shared or forwarded is a name and a number like any other.
+        name = " ".join(filter(None, (contact.get("first_name"), contact.get("last_name"))))
+        text = f"{name}, +{str(contact['phone_number']).lstrip('+')}"
 
     def has_closed() -> bool:
         return role == DOCTOR and any(d >= today for d in days_off_from(tenant.settings))
 
     if text in {BTN_DAY_OFF, BTN_PICK, BTN_CLOSED} and role != DOCTOR:
-        await api.send(chat_id, f"🔒 {_DOCTOR_ONLY_ANSWER}.", MAIN_KEYBOARD)
+        await api.send(chat_id, f"🔒 {_DOCTOR_ONLY_ANSWER}.", keyboard)
         return
-    if text == BTN_LIST:
+    if text in _MENU or text.startswith("/"):
+        # Another button is a change of mind: the next line is not a booking.
+        await _keep_adding(session, tenant, chat_id, None)
+    if text in {BTN_TODAY, BTN_NEXT}:
+        screen = await _day_view(
+            session, tenant, today + timedelta(days=int(text == BTN_NEXT)), role
+        )
+    elif text == BTN_ADD and role in _DESK:
+        screen = await _in_tenant(
+            tenant,
+            _adding_view(session, tenant, chat_id, quick_booking.start(datetime.now(UTC))),
+        )
+    elif text == BTN_LIST:
         screen = _choose_day("📋 <b>Qabullar</b>", "l", today, closed=has_closed())
     elif text == BTN_LEADS:
         screen = await _leads_view(session, tenant, role)
-    elif text == BTN_STATUS:
+    elif text == BTN_STATUS or text == "/holat":
         screen = await _status_view(session, tenant)
     elif text == BTN_DAY_OFF:
         screen = _choose_day("🚫 <b>Kunni bekor qilish</b>", "o", today)
@@ -1095,13 +1359,24 @@ async def handle_update(
         return
     elif _ABSENT.search(text):
         if role != DOCTOR:
-            await api.send(chat_id, f"🔒 {_DOCTOR_ONLY_ANSWER}.", MAIN_KEYBOARD)
+            await api.send(chat_id, f"🔒 {_DOCTOR_ONLY_ANSWER}.", keyboard)
             return
         day = today + timedelta(days=1) if _TOMORROW.search(text) else today
         bookings = await _in_tenant(tenant, bookings_on(session, tenant.id, day))
         screen = _day_off_confirm(day, today, bookings)
+    elif (
+        text
+        and not text.startswith("/")
+        and role in _DESK
+        and (_adding(tenant, chat_id) is not None or quick_booking.has_phone(text))
+    ):
+        now = datetime.now(UTC)
+        draft, problem = quick_booking.read(
+            text, _adding(tenant, chat_id) or quick_booking.start(now), now
+        )
+        screen = await _in_tenant(tenant, _adding_view(session, tenant, chat_id, draft, problem))
     else:
-        await api.send(chat_id, _home(role), MAIN_KEYBOARD)
+        await api.send(chat_id, _home(role), keyboard)
         return
     await api.send(chat_id, screen[0], screen[1])
 
@@ -1120,18 +1395,54 @@ async def notify_patient_media(
     if not chats:
         return
     api = BotAPI(settings.doctor_telegram_bot_token)
+    images = [m for m in media if m.content]
+    if not images:
+        caption += "\n⚠️ Rasm yuklanmadi — Instagram'da ochib ko'ring."
     for chat_id in chats:
-        images = [m for m in media if m.content]
-        if not images:
-            await api.send(chat_id, html.escape(caption))
-            continue
-        for index, item in enumerate(images):
-            await api.send_photo(
-                chat_id,
-                item.content,
-                item.content_type or "image/jpeg",
-                caption if index == 0 else "",
+        try:
+            if not images:
+                await api.send(chat_id, html.escape(caption))
+            for index, item in enumerate(images):
+                await api.send_photo(
+                    chat_id,
+                    item.content,
+                    item.content_type or "image/jpeg",
+                    caption if index == 0 else "",
+                )
+        except Exception as exc:  # noqa: BLE001 - one chat must not cost the others the photo
+            logger.error("doctor_telegram_photo_lost", extra={"error": type(exc).__name__})
+
+
+async def visit_of(
+    session: AsyncSession, tenant_id: uuid.UUID, conversation_id: uuid.UUID
+) -> str | None:
+    """The booking of a patient who writes again, for the caption of their
+    photo: when they come, and whether the money has been checked."""
+    tenant = await session.get(Tenant, tenant_id)
+    appointment = (
+        await session.execute(
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == tenant_id,
+                Appointment.conversation_id == conversation_id,
+                Appointment.status.in_(ACTIVE_STATUSES),
+                # The day after the visit still counts: "shu rasmni ko'ring".
+                Appointment.scheduled_at > datetime.now(UTC) - timedelta(days=1),
             )
+            .order_by(Appointment.scheduled_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if appointment is None:
+        return None
+    local = appointment.scheduled_at.astimezone(CLINIC_TIMEZONE)
+    day = _day_word(local.date(), datetime.now(CLINIC_TIMEZONE).date())
+    state = ""
+    if payments.awaits_payment(tenant, appointment):
+        state = " · to'lovi hali tekshirilmagan"
+    elif payments.confirmed(appointment) is not None:
+        state = " · to'lovi tasdiqlangan"
+    return f"Qabuli: {day} {local:%H:%M}{state}"
 
 
 async def deliver_weekly_report(
@@ -1238,10 +1549,293 @@ def _booking_lines(
     return lines
 
 
+# --- paid bookings ----------------------------------------------------------------
+#
+# A clinic whose assistant takes a prepayment (an agent clinic: the doctor's
+# rules ask for 50% ahead) books the time the patient paid for and leaves it
+# SCHEDULED. Somebody checks the money and presses ✅ here -- the patient is
+# then told they are booked -- or ❌, which frees the time. Nothing is said to
+# the patient by ❌: whether the money is late or never coming is a
+# conversation for a person.
+
+UNPAID_NOTE = "To'lov kelmadi -- Telegram'dan bekor qilindi."
+
+
+def _visit_line(appointment: Appointment) -> str:
+    if booking_notice.is_online(appointment.notes):
+        return "💻 Onlayn konsultatsiya"
+    if booking_notice.says_where(appointment.notes):
+        return "🏥 Klinikada qabul"
+    return "❔ Klinikada yoki onlayn: bemordan aniqlang"
+
+
+async def _receipt_came(session: AsyncSession, appointment: Appointment) -> bool:
+    """Whether the patient sent a picture or a file in the days before the
+    booking -- the receipt, or at least something to look at."""
+    if appointment.conversation_id is None:
+        return False
+    since = (appointment.created_at or datetime.now(UTC)) - timedelta(days=3)
+    found = await session.execute(
+        select(Message.id)
+        .where(
+            Message.conversation_id == appointment.conversation_id,
+            Message.sender == MessageSender.PATIENT,
+            Message.created_at >= since,
+            or_(
+                Message.content.startswith(message_labels.PHOTO),
+                Message.content.startswith(message_labels.FILE),
+            ),
+        )
+        .limit(1)
+    )
+    return found.first() is not None
+
+
+async def _payment_card(
+    session: AsyncSession,
+    booking: Booking,
+    today: date,
+    title: str = "🆕 <b>Yangi qabul — to'lovni tekshiring</b>",
+) -> Screen:
+    reason = await _patient_reason(session, booking.appointment)
+    lines = _booking_lines(title, booking, today, reason)
+    lines[1:1] = ["", _visit_line(booking.appointment)]
+    receipt = (
+        "chek keldi, tekshiring"
+        if await _receipt_came(session, booking.appointment)
+        else "⚠️ chek rasmi kelmagan"
+    )
+    lines += ["", f"💳 <b>Oldindan to'lov:</b> {receipt}"]
+    key = booking.short_id
+    day = booking.local.date()
+    return "\n".join(lines), {
+        "inline_keyboard": [
+            [_btn("✅ To'lov keldi", f"y:{key}"), _btn("❌ To'lov kelmadi", f"n:{key}")],
+            [_btn(f"📋 {_day_word(day, today)}gi qabullar", f"l:{day.isoformat()}")],
+        ]
+    }
+
+
+def _day_markup(booking: Booking, today: date) -> dict[str, Any]:
+    day = booking.local.date()
+    return {
+        "inline_keyboard": [
+            [_btn(f"📋 {_day_word(day, today)}gi qabullar", f"l:{day.isoformat()}")]
+        ]
+    }
+
+
+def _who(user: Mapping[str, Any]) -> str:
+    if user.get("username"):
+        return f"@{user['username']}"
+    return str(user.get("first_name") or "admin")
+
+
+async def _booking_by_short_id(
+    session: AsyncSession, tenant: Tenant, short_id: str
+) -> Booking | None:
+    """The booking a button names, by the first twelve hex digits of its id."""
+    if not re.fullmatch(r"[0-9a-f]{12}", short_id):
+        return None
+    rows = (
+        await session.execute(
+            select(Appointment, User)
+            .outerjoin(User, Appointment.user_id == User.id)
+            .where(
+                Appointment.tenant_id == tenant.id,
+                func.replace(cast(Appointment.id, String), "-", "").like(f"{short_id}%"),
+            )
+            # As it is now, not as this session last saw it: another phone or
+            # the dashboard may have settled it.
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    return Booking(rows[0][0], rows[0][1]) if len(rows) == 1 else None
+
+
+async def _conversation_script(session: AsyncSession, appointment: Appointment) -> str:
+    """The alphabet the patient writes in, from their own messages."""
+    if appointment.conversation_id is None:
+        return "uz-latn"
+    said = (
+        (
+            await session.execute(
+                select(Message.content)
+                .where(
+                    Message.conversation_id == appointment.conversation_id,
+                    Message.sender == MessageSender.PATIENT,
+                )
+                .order_by(Message.created_at.desc())
+                .limit(12)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not said:
+        return "uz-latn"
+    history: list[ChatMessage] = [
+        {"role": "user", "content": text or ""} for text in reversed(said[1:])
+    ]
+    return conversation_script(history, said[0] or "")
+
+
+async def _mirror(booking: Booking, note: str | None = None) -> None:
+    appointment = booking.appointment
+    await mirror_appointment(
+        AppointmentRow(
+            appointment_id=appointment.id,
+            created_at=appointment.created_at,
+            scheduled_at=appointment.scheduled_at,
+            patient_name=booking.name,
+            phone=booking.phone,
+            doctor=appointment.doctor_name,
+            channel=appointment.source,
+            client_id=booking.patient.external_id if booking.patient else None,
+            status=appointment.status,
+            cancel_reason=note,
+            note=patient_words(appointment.notes) or None,
+        )
+    )
+
+
+async def settle_payment(
+    session: AsyncSession, booking: Booking, settings: Settings, by: str
+) -> payments.Payment | None:
+    """The money is there: confirm the booking, tell the patient, and note both.
+
+    The one way a payment is confirmed, from this bot or from the dashboard.
+    None when somebody else settled the booking first -- two people looking at
+    one receipt must not write to the patient twice. Every other chat on this
+    bot is told by the announcing loop, from the note left here.
+    """
+    appointment = booking.appointment
+    taken = await session.execute(
+        update(Appointment)
+        .where(
+            Appointment.id == appointment.id,
+            Appointment.status == AppointmentStatus.SCHEDULED,
+        )
+        .values(
+            status=AppointmentStatus.CONFIRMED,
+            notes=payments.noted(appointment.notes, by),
+            updated_at=datetime.now(UTC),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    await session.refresh(appointment)
+    if taken.rowcount != 1:  # type: ignore[attr-defined]
+        return None
+    now = datetime.now(UTC)
+    outcome = payments.OVER
+    # Confirmed after the hour has passed: kept for the record, but "siz ...
+    # ga yozildingiz" about this morning would only confuse the patient.
+    if appointment.scheduled_at > now:
+        text = booking_notice.paid_confirmation(
+            settings.doctor_name,
+            booking.local,
+            await _conversation_script(session, appointment),
+            online=booking_notice.is_online(appointment.notes),
+        )
+        delivered = await _message_patient(session, booking, text)
+        outcome = payments.TOLD if delivered is not None else payments.UNTOLD
+        if delivered is not None:
+            reminders.mark_told(appointment, now)
+    appointment.notes = payments.with_outcome(appointment.notes, outcome)
+    # Not the transaction's start, which is before the patient was written to:
+    # the announcing loop looks for what changed after its last look.
+    appointment.updated_at = datetime.now(UTC)
+    if appointment.user_id is not None:
+        await patient_media.mark_receipts_seen(session, appointment.user_id)
+    await session.commit()
+    await _mirror(booking)
+    logger.info(
+        "doctor_payment_confirmed",
+        extra={"appointment_id": str(appointment.id), "patient_told": outcome == payments.TOLD},
+    )
+    return payments.confirmed(appointment)
+
+
+async def confirm_payment(
+    session: AsyncSession, booking: Booking, settings: Settings, by: str
+) -> Screen:
+    """✅ on the payment card. The card it leaves."""
+    await settle_payment(session, booking, settings, by)
+    return await _confirmed_card(session, booking, datetime.now(CLINIC_TIMEZONE).date())
+
+
+async def _confirmed_card(session: AsyncSession, booking: Booking, today: date) -> Screen:
+    appointment = booking.appointment
+    if appointment.status == AppointmentStatus.CANCELLED:
+        return (
+            "\n".join(
+                _booking_lines(
+                    "❌ <b>Qabul bekor qilingan</b>", booking, today, None, show_reason=False
+                )
+            ),
+            None,
+        )
+    reason = await _patient_reason(session, appointment)
+    lines = _booking_lines("✅ <b>Qabul tasdiqlandi</b>", booking, today, reason)
+    lines[1:1] = ["", _visit_line(appointment)]
+    paid = payments.confirmed(appointment)
+    if paid is not None:
+        lines += ["", f"💳 To'lov tasdiqlandi — {html.escape(paid.by)}"]
+        if paid.outcome == payments.OVER:
+            lines.append("🕐 Qabul vaqti o'tib ketgan — bemorga xabar yuborilmadi.")
+        elif paid.outcome == payments.TOLD:
+            lines.append("📨 Bemorga yozildi: qabulga yozilgani aytildi.")
+        else:
+            phone = f" <code>{html.escape(booking.phone)}</code>" if booking.phone else ""
+            lines.append(
+                "⚠️ <b>Bemorga yozib bo'lmadi</b> (Instagram 24 soatdan keyin yozdirmaydi) — "
+                f"qo'ng'iroq qilib ayting:{phone}"
+            )
+    return "\n".join(lines), _day_markup(booking, today)
+
+
+async def cancel_unpaid(session: AsyncSession, booking: Booking, by: str) -> Screen:
+    """❌ confirmed: the booking is cancelled, its time free again."""
+    appointment = booking.appointment
+    appointment.status = AppointmentStatus.CANCELLED
+    appointment.notes = f"{appointment.notes}\n{UNPAID_NOTE}" if appointment.notes else UNPAID_NOTE
+    await session.commit()
+    await _mirror(booking, UNPAID_NOTE)
+    logger.info("doctor_unpaid_cancelled", extra={"appointment_id": str(appointment.id)})
+    today = datetime.now(CLINIC_TIMEZONE).date()
+    lines = _booking_lines(
+        "❌ <b>Qabul bekor qilindi — to'lov kelmadi</b>", booking, today, None, show_reason=False
+    )
+    lines += ["", f"Bekor qildi: {html.escape(by)}. Vaqt boshqalar uchun bo'shadi."]
+    if booking.patient is not None and booking.patient.username:
+        lines.append(
+            f"💬 Bemorga Instagram'da o'zingiz yozing: @{html.escape(booking.patient.username)}"
+        )
+    else:
+        lines.append("💬 Bemorga o'zingiz yozing yoki qo'ng'iroq qiling.")
+    return "\n".join(lines), None
+
+
+def _unpaid_question(booking: Booking, today: date) -> Screen:
+    lines = _booking_lines("❓ <b>To'lov kelmadimi?</b>", booking, today, None, show_reason=False)
+    lines += [
+        "",
+        "Qabul bekor qilinadi va vaqt boshqalarga bo'shaydi.",
+        "Bemorga avtomatik xabar <b>yuborilmaydi</b> — o'zingiz yozasiz.",
+    ]
+    key = booking.short_id
+    return "\n".join(lines), {
+        "inline_keyboard": [
+            [_btn("❌ Ha, bekor qilish", f"N:{key}"), _btn("⬅️ Orqaga", f"b:{key}")]
+        ]
+    }
+
+
 async def _patient_reason(session: AsyncSession, appointment: Appointment) -> str | None:
     """Why the patient booked: what they said at booking, else their first
     real message -- so the notice is never just a name and a time."""
-    words = patient_words(appointment.notes)
+    words = booking_notice.without_place(patient_words(appointment.notes) or "")
     if words:
         return words
     if appointment.conversation_id is None:
@@ -1276,6 +1870,7 @@ async def _announce_bookings(
     now = datetime.now(UTC)
     today = datetime.now(CLINIC_TIMEZONE).date()
     announced: dict[str, str] = dict(tenant.settings.get(ANNOUNCED_KEY) or {})
+    paid_told: dict[str, str] = dict(tenant.settings.get(PAID_TOLD_KEY) or {})
     # Changed as well as new: a patient who moves their time edits a row, not
     # makes one. Matched on whichever timestamp is later.
     touched = func.greatest(Appointment.created_at, Appointment.updated_at)
@@ -1317,11 +1912,18 @@ async def _announce_bookings(
         if sent:
             for appointment, _p, _t in rows:
                 if appointment.status != AppointmentStatus.CANCELLED:
-                    announced[appointment.id.hex[:12]] = appointment.scheduled_at.isoformat()
+                    key = appointment.id.hex[:12]
+                    announced[key] = appointment.scheduled_at.isoformat()
+                    if payments.confirmed(appointment) is not None:
+                        paid_told[f"{key}:{payments.times_confirmed(appointment)}"] = announced[key]
             await _remember(
                 session,
                 tenant,
-                **{NOTIFIED_UNTIL_KEY: rows[-1][2].isoformat(), ANNOUNCED_KEY: announced},
+                **{
+                    NOTIFIED_UNTIL_KEY: rows[-1][2].isoformat(),
+                    ANNOUNCED_KEY: announced,
+                    PAID_TOLD_KEY: paid_told,
+                },
             )
             return
         rows = []  # fall through to retry on the next poll
@@ -1331,22 +1933,49 @@ async def _announce_bookings(
         key = appointment.id.hex[:12]
         scheduled = appointment.scheduled_at.isoformat()
         day = booking.local.date()
-        markup = {
+        markup: dict[str, Any] = {
             "inline_keyboard": [
                 [_btn(f"📋 {_day_word(day, today)}gi qabullar", f"l:{day.isoformat()}")]
             ]
         }
         text: str | None = None
+        paid = payments.confirmed(appointment)
+        paid_key = f"{key}:{payments.times_confirmed(appointment)}"
         if appointment.status == AppointmentStatus.CANCELLED:
             # Told only if we had announced it, and not when the doctor did
             # the cancelling from this very bot.
-            if key in announced and "Doktor bu" not in (appointment.notes or ""):
+            # Nor when it was cancelled from a payment card here: that card
+            # already says so.
+            notes = appointment.notes or ""
+            if key in announced and "Doktor bu" not in notes and UNPAID_NOTE not in notes:
                 text = "\n".join(
                     _booking_lines(
                         "❌ <b>Qabul bekor qilindi</b>", booking, today, None, show_reason=False
                     )
                 )
             announced.pop(key, None)
+        elif (
+            paid is not None
+            and appointment.status == AppointmentStatus.CONFIRMED
+            and paid_key not in paid_told
+        ):
+            if paid.outcome is None and now - moment < PAYMENT_SETTLES_WITHIN:
+                # The patient is being written to this moment: said once it is
+                # known whether they could be.
+                return
+            text, card_markup = await _confirmed_card(session, booking, today)
+            markup = card_markup or markup
+        elif appointment.created_at > since and payments.awaits_payment(tenant, appointment):
+            text, card_markup = await _payment_card(session, booking, today)
+            markup = card_markup or markup
+        elif announced.get(key) != scheduled and payments.awaits_payment(tenant, appointment):
+            text, card_markup = await _payment_card(
+                session,
+                booking,
+                today,
+                "🔄 <b>Qabul vaqti o'zgardi — to'lovni tekshiring</b>",
+            )
+            markup = card_markup or markup
         elif appointment.created_at > since:
             reason = await _patient_reason(session, appointment)
             text = "\n".join(_booking_lines("🆕 <b>Yangi qabul</b>", booking, today, reason))
@@ -1356,7 +1985,10 @@ async def _announce_bookings(
                 _booking_lines("🔄 <b>Qabul vaqti o'zgardi</b>", booking, today, reason)
             )
         if text is not None:
-            if not await _tell(api, chats, text, markup):
+            # Whoever typed the booking in has just seen it saved.
+            added_by = (tenant.settings.get(ADDED_BY_KEY) or {}).get(key)
+            others = [chat for chat in chats if chat != added_by]
+            if others and not await _tell(api, others, text, markup):
                 if now - moment <= GIVE_UP_AFTER:
                     logger.warning("doctor_telegram_booking_retry")
                     return
@@ -1370,10 +2002,24 @@ async def _announce_bookings(
             )
         if appointment.status != AppointmentStatus.CANCELLED:
             announced[key] = scheduled
+            if paid is not None:
+                # Kept until the visit's present time, so that a visit moved to
+                # next week is not "confirmed" again when it is next touched.
+                paid_told[paid_key] = scheduled
         cutoff = (now - timedelta(days=1)).isoformat()
         announced = {k: v for k, v in announced.items() if v >= cutoff}
+        paid_told = {k: v for k, v in paid_told.items() if v >= cutoff}
+        added = dict(tenant.settings.get(ADDED_BY_KEY) or {})
+        added.pop(key, None)
         await _remember(
-            session, tenant, **{NOTIFIED_UNTIL_KEY: moment.isoformat(), ANNOUNCED_KEY: announced}
+            session,
+            tenant,
+            **{
+                NOTIFIED_UNTIL_KEY: moment.isoformat(),
+                ANNOUNCED_KEY: announced,
+                PAID_TOLD_KEY: paid_told,
+                ADDED_BY_KEY: added,
+            },
         )
 
 
@@ -1601,6 +2247,39 @@ async def morning_summary(
         await _remember(session, tenant, **{SUMMARY_SENT_KEY: today.isoformat()})
 
 
+async def evening_summary(
+    api: BotAPI, session: AsyncSession, tenant: Tenant, chats: list[int], now: datetime
+) -> None:
+    """Tomorrow's patients, once in the evening: who comes, from when, and
+    whose payment nobody has checked yet. Nothing when nobody is booked."""
+    local = now.astimezone(CLINIC_TIMEZONE)
+    today = local.date()
+    tomorrow = today + timedelta(days=1)
+    if (
+        tenant.settings.get(EVENING_SENT_KEY) == today.isoformat()
+        or not (EVENING_FROM <= local.time() < EVENING_UNTIL)
+        or tomorrow in days_off_from(tenant.settings)
+    ):
+        return
+    bookings = await bookings_on(session, tenant.id, tomorrow)
+    if not bookings:
+        return
+    unpaid = sum(payments.awaits_payment(tenant, b.appointment) for b in bookings)
+    lines = [
+        f"🌙 <b>Ertaga {len(bookings)} ta qabul</b>",
+        f"<i>{_long_date(tomorrow)}</i>",
+        "",
+        *(f"{b.local:%H:%M} — {html.escape(b.name)}" for b in bookings[:25]),
+    ]
+    if len(bookings) > 25:
+        lines.append(f"… va yana {len(bookings) - 25} ta")
+    if unpaid:
+        lines.append(f"\n💳 To'lovi tekshirilmagan: <b>{unpaid} ta</b>")
+    markup = {"inline_keyboard": [[_btn("📋 To'liq ro'yxat", f"l:{tomorrow.isoformat()}")]]}
+    if await _tell(api, chats, "\n".join(lines), markup):
+        await _remember(session, tenant, **{EVENING_SENT_KEY: today.isoformat()})
+
+
 _next_watch = 0.0
 WATCH_EVERY_SECONDS = 120
 
@@ -1616,7 +2295,7 @@ async def watch(api: BotAPI, session: AsyncSession, tenant: Tenant) -> None:
     if not chats:
         return
     now = datetime.now(UTC)
-    for check in (morning_summary, escalate_waiting, watch_assistant):
+    for check in (morning_summary, evening_summary, escalate_waiting, watch_assistant):
         try:
             await check(api, session, tenant, chats, now)
         except Exception:  # noqa: BLE001 - see above
@@ -1630,7 +2309,14 @@ async def run_forever(stop: asyncio.Event) -> None:
     token = settings.doctor_telegram_bot_token
     if not token:
         return
-    if not (_names(settings.doctor_telegram_usernames) or _names(settings.doctor_telegram_viewers)):
+    if not any(
+        _names(listed)
+        for listed in (
+            settings.doctor_telegram_usernames,
+            settings.doctor_telegram_admins,
+            settings.doctor_telegram_viewers,
+        )
+    ):
         # The bot is on and refuses everyone: no chat is ever saved, and no
         # notice or report reaches anybody. Easy to miss, so it is loud.
         logger.error(
