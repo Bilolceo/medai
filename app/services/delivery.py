@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.channels.base import CHANNEL_EXTERNAL_ID, ChannelAdapter, get_adapter
 from app.core.encryption import decrypt
 from app.repositories.channel import ChannelRepository
-from app.services import bubbles, promo_images
+from app.services import promo_images
 
 logger = logging.getLogger(__name__)
 
@@ -126,14 +126,11 @@ async def send_reply(
     # the way an administrator would send an introduction and then the
     # question (app.services.bubbles). A short pause between them keeps the
     # platform from reordering two sends that leave in the same instant.
-    text, pictures = promo_images.split(text)
-    messages = bubbles.parts(text) if text else []
+    sends = promo_images.in_order(text)
+    messages = [value for kind, value in sends if kind == "text"]
     # The channel's own platform id rides along with whatever the caller
     # gave: a platform that must name the sender finds it here.
     context = {**(reply_context or {}), CHANNEL_EXTERNAL_ID: channel.external_id}
-    sends: list[tuple[str, str]] = [("text", m) for m in messages] + [
-        ("image", u) for u in pictures
-    ]
     for done, (kind, value) in enumerate(sends):
         if done:
             await asyncio.sleep(PAUSE_BETWEEN_MESSAGES_SECONDS)
@@ -165,9 +162,9 @@ async def send_reply(
             "channel_id": str(channel.id),
             "channel_type": channel.type,
             "recipient": recipient_external_id,
-            "reply_length": len(text),
+            "reply_length": sum(map(len, messages)),
             "messages": len(messages),
-            "pictures": len(pictures),
+            "pictures": len(sends) - len(messages),
         },
     )
     return channel.type

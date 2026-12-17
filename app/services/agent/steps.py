@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 
 from app.rag.llm import ChatMessage
-from app.services import promo_images
+from app.services import price_guard, promo_images
 from app.services.agent.model import Answer
 from app.services.agent.patterns import (
     A_TIME,
@@ -18,6 +18,7 @@ from app.services.agent.patterns import (
     same_words,
     times_in,
 )
+from app.services.agent.wishes import ASKS_TO_COME, agreed_time, cannot_pay
 
 
 def repeats_last_reply(answer: "Answer", own: Sequence[str], asked_again: bool = False) -> bool:
@@ -265,12 +266,23 @@ def _drop_questions(message: str, keys: Sequence[str]) -> str:
     return " ".join(kept).strip()
 
 
-def _too_early(answer: "Answer", user_message: str = "") -> list[str]:
+def _too_early(
+    answer: "Answer", user_message: str = "", history: Sequence[ChatMessage] | None = None
+) -> list[str]:
     """The steps still missing for what the reply moves on to -- the order is
     the doctor's: name and place before the offer (clinic or online), and the
     patient's own choice before a time (2026-11-25: "qachon kelsam bo'ladi?";
     2026-11-27: a parent's question and straight to "klinikaga kelasizmi")."""
     if answer.known is None or answer.lead is not None:
+        return []
+    # "Bugun kelsam bo'ladimi?" gets a time, "kartam yo'q" the clinic, at any
+    # step (the doctor's side, 2026-12-17).
+    said = [str(t["content"]) for t in history or [] if t.get("role") == "user"]
+    if (
+        ASKS_TO_COME.search(user_message)
+        or cannot_pay([*said, user_message])
+        or agreed_time(history, user_message)
+    ):
         return []
     # "Bugun 20:00 da borsam bo'ladimi?" -- "20:00 da klinika ishlamaydi" answers
     # the patient's own time, it offers none (2026-12-09: the answer was cut
@@ -312,6 +324,25 @@ def _stalls(answer: "Answer") -> bool:
     )
 
 
+def names_an_operation(
+    answer: "Answer", history: Sequence[ChatMessage] | None, user_message: str
+) -> str | None:
+    """The operation the patient named and asked the price of, when the reply
+    lists them all and asks which. "Varikasele operatsiyasi narxi ?" and, in
+    the next bubble, "Канча нархи" got the whole list (live, 2026-12-15: "ozi
+    varikaselni narxini so'raganu, nega yana qaysi operatsiya deydi")."""
+    text = " ".join(answer.messages)
+    listed = [t for t, (pattern, _) in promo_images.OPERATIONS.items() if pattern.search(text)]
+    if len(listed) < 3 or "?" not in text or price_guard.amounts(text):
+        return None
+    patient = [str(t["content"]) for t in history or [] if t.get("role") == "user"]
+    recent = [*patient[-2:], user_message]
+    if not any(promo_images.PRICE_WORD.search(t) for t in recent):
+        return None
+    named = (promo_images.OPERATION_NAMES.search(t) for t in reversed(recent))
+    return next((found.group(0) for found in named if found), None)
+
+
 _STEP = {
     "name": "their name (step 4)",
     "place": "where they are from (step 5)",
@@ -344,7 +375,7 @@ def step_problems(
             + ", ".join(given_up)
             + "). Do not ask it again: go on to the next step without it."
         )
-    missing = [] if no_times else _too_early(answer, user_message)
+    missing = [] if no_times else _too_early(answer, user_message, history)
     if missing:
         found["too_early"] = (
             "It goes on to the offer or a time, but the patient has not yet told "
@@ -355,6 +386,12 @@ def step_problems(
         found["stalls"] = (
             "It only says you will book them and asks nothing. Booking needs the next missing step:"
             " ask it in this reply (one question)."
+        )
+    named = names_an_operation(answer, history, user_message)
+    if named:
+        found["names_it"] = (
+            f'It asks which operation, but the patient already named one ("{named}") and asks its'
+            " price: give that operation's price and its card, do not list the others."
         )
     said = [] if asked_again else _said_before(answer, own)
     if said and len(said) == len(answer.messages):
@@ -379,7 +416,7 @@ def cut_what_is_wrong(
     asked = _asked_again(answer, history, user_message)
     if asked:
         answer.messages = [m for m in (_drop_questions(m, asked) for m in answer.messages) if m]
-    if not no_times and "visit" in _too_early(answer, user_message):
+    if not no_times and "visit" in _too_early(answer, user_message, history):
         untimed = [m for m in answer.messages if not A_TIME.search(m)]
         answer.messages = untimed or answer.messages
     said = [] if asked_again else _said_before(answer, own)

@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.services import price_guard
+from app.services import bubbles, price_guard
 
 MARKER = re.compile(r"\[\[\s*IMAGE\s*:\s*(?P<url>[^|\]\s]+)\s*(?:\|\s*(?P<title>[^\]]*))?\]\]")
 
@@ -225,11 +225,30 @@ def split(text: str) -> tuple[str, list[str]]:
     return MARKER.sub("", text).strip(), urls
 
 
+def in_order(text: str) -> list[tuple[str, str]]:
+    """The reply as the pieces to send, ("text" or "image", value), in the
+    order they are written: the doctor wants a line after the price card
+    ("rasmini tashlab, savollaringiz bo'lsa...", 2026-12-15)."""
+    pieces: list[tuple[str, str]] = []
+    at = 0
+    for match in MARKER.finditer(text):
+        pieces += [("text", text[at : match.start()]), ("image", match.group("url"))]
+        at = match.end()
+    pieces.append(("text", text[at:]))
+    return [
+        (kind, part)
+        for kind, value in pieces
+        for part in (bubbles.parts(value) if kind == "text" else [value])
+        if part
+    ]
+
+
 def for_transcript(text: str) -> str:
     """The reply as it is kept: each picture as a line naming it."""
-    return MARKER.sub(
-        lambda m: "\n\n" + sent_line((m.group("title") or "rasm").strip()), text
-    ).strip()
+    kept = MARKER.sub(
+        lambda m: "\n\n" + sent_line((m.group("title") or "rasm").strip()) + "\n\n", text
+    )
+    return re.sub(r"[ \t]*\n[ \t]*\n\s*", "\n\n", kept).strip()
 
 
 _EVENING_SHORT = {

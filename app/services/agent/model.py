@@ -69,6 +69,8 @@ class Answer:
     # What the model says the patient has told: {"place": ..., "visit": ...};
     # None when the model did not say.
     known: dict[str, str | None] | None = None
+    # A last bubble, sent after the pictures (app.services.agent.after_price).
+    closing: str | None = None
 
 
 @lru_cache

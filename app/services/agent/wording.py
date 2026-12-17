@@ -9,6 +9,7 @@ from functools import lru_cache
 from app.rag.llm import ChatMessage
 from app.services import language, small_talk
 from app.services.agent.model import Answer, load_profile
+from app.services.agent.patterns import same_words
 from app.services.doctor_template import to_cyrillic
 
 # A word with Latin letters slipped into Cyrillic ("Oldин").
@@ -48,6 +49,7 @@ def tidy_cyrillic(text: str) -> str:
     # Live 2026-12-14: the patient's "импилант" echoed back, "қаердандсиз".
     text = re.sub(r"(?i)\b(и)мпилант", r"\1мплант", text)
     text = re.sub(r"(?i)\b(қаерда)ндсиз\b", r"\1нсиз", text)
+    text = re.sub(r"(?i)(гидро|варико)т[сц](?=ел)", r"\1ц", text)
     return re.sub(r"администратор+(?:и+\s*|\s+)?ман\b", "администраториман", text)
 
 
@@ -59,7 +61,7 @@ _LATIN_SLIP = re.compile(
     r"(?<![\w@./:#'‘ʻ’`-])(?:[a-z][a-z'‘ʻ’`]{2,}"
     r"|(?:Oldin|Mayli|Unda|Yaxshi|Kunduzgi|Kechki|Tushunarli|Rahmat|Bugun|Ertaga|Boshqa|Doktor"
     r"|Falloprotez|Ligamentotomiya|Kompleks|Skrotoplastika|Varikotsele|Gidrotsele|Denervatsiya"
-    r"|Selektiv|Toshkent|Farobiy|Novza))(?![\w@/:'‘ʻ’`-]|\.\w)"
+    r"|Selektiv|Toshkent|Manzil|To['‘ʻ’`]lov|To['‘ʻ’`]lab))(?![\w@/:'‘ʻ’`-]|\.\w)"
 )
 
 
@@ -73,9 +75,39 @@ def latin_slips_to_cyrillic(text: str) -> str:
 # goes as a picture, its id or caption never as words.
 _CARD_IN_TEXT = re.compile(r"(?m)^[ \t]*📎.*$|\bop:[\w-]+")
 
+# "op:varikosele — 4 500 000 so'm" was sent as "— 4 500 000 so'm" (live,
+# 2026-12-17): an id in front of its price is the operation's name there.
+_CARD_PRICED = re.compile(r"(?i)\bop:([\w-]+)(?=\s*(?:[—–:-]|narxi|нархи|операция|operatsiya))")
+_NAMES = {
+    "varikosele": ("Varikosele", "Варикоцеле"),
+    "gidrotsele": ("Vodyanka (gidrotsele)", "Водянка (гидроцеле)"),
+    "skrotoplastika": ("Skrotoplastika", "Скротопластика"),
+    "ligamentotomiya": ("Ligamentotomiya", "Лигаментотомия"),
+    "kompleks": ("Kompleks operatsiya", "Комплекс операция"),
+    "falloprotez": ("Falloprotez (1 komponentli)", "Фаллопротез (1 компонентли)"),
+    "falloprotez-uch": ("Falloprotez (3 komponentli)", "Фаллопротез (3 компонентли)"),
+    "micro-tese": ("Micro-TESE", "Micro-TESE"),
+    "denervatsiya": ("Selektiv denervatsiya", "Селектив денервация"),
+}
 
-def without_card_text(message: str) -> str:
-    return re.sub(r"\n{3,}", "\n\n", _CARD_IN_TEXT.sub("", message)).strip()
+
+def without_card_text(message: str, script: str | None = None) -> str:
+    def name(found: re.Match[str]) -> str:
+        names = _NAMES.get(found.group(1).lower())
+        return names[script in ("uz-cyrl", "ru")] if names else ""
+
+    named = _CARD_PRICED.sub(name, message)
+    return re.sub(r"\n{3,}", "\n\n", _CARD_IN_TEXT.sub("", named)).strip()
+
+
+def said_once(answer: "Answer") -> None:
+    """The same bubble twice in one reply: "Bu holat qachondan beri bor?" and
+    again "Bu holat qachondan beri bor?" (live, 2026-12-17)."""
+    kept: list[str] = []
+    for message in answer.messages:
+        if not any(same_words(message, k) for k in kept):
+            kept.append(message)
+    answer.messages = kept
 
 
 # The introduction in the rules, per alphabet: "Men doktor ... ismim D."

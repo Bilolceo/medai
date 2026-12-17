@@ -11,14 +11,19 @@ left:
 3. the alphabet       the patient's own, or written again;
 4. the text           the introduction, the visit and its time said once,
                       with its day, never "booked" before it is, no early
-                      reassurance, one "Tushunarli", no payment nag, a
-                      minor's parent, the Cyrillic tidied;
+                      reassurance, one "Tushunarli", no call promised "now", no
+                      operation called harmless,
+                      no payment nag, a minor's parent, the Cyrillic tidied,
+                      the right address in its own bubble;
 5. the prices         a sum no service names is corrected once, then cut;
 6. cards and payment  a price's card, an operation's card only with a
                       price, a whole phone number for a lead, the card
-                      number only with a booking and never to a complaint;
+                      number only with a booking, never to a complaint or to
+                      a patient who cannot pay by card,
+                      one closing line after an operation's price;
 7. safety             the last word: an emergency gets the doctor's line,
-                      a complaint about the clinic goes to a person.
+                      a complaint about the clinic, or a promised call that
+                      never came, goes to a person.
 
 None from decide() is a turn the agent could not answer: the caller hands
 it to a person (app.services.turn) -- nothing older answers in its place."""
@@ -32,6 +37,8 @@ from typing import Any
 
 from app.rag.llm import ChatMessage, LLMProvider
 from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
+from app.services.agent.address import address_note, right_address
+from app.services.agent.after_price import close_after_price
 from app.services.agent.booking import (
     minor_with_parent,
     not_booked_yet,
@@ -60,6 +67,7 @@ from app.services.agent.payment import (
     price_problems,
     with_card,
 )
+from app.services.agent.promises import NOBODY_CALLED, no_call_now, no_harmless
 from app.services.agent.safety import (
     COMPLAINT_ABOUT_US,
     EMERGENCY_SAID,
@@ -80,6 +88,7 @@ from app.services.agent.steps import (
     step_problems,
     this_patient,
 )
+from app.services.agent.wishes import cannot_pay, no_card_when_they_cannot_pay, wish_notes
 from app.services.agent.wording import (
     complete_introduction,
     drop_early_reassurance,
@@ -88,6 +97,7 @@ from app.services.agent.wording import (
     latin_slips_to_cyrillic,
     one_acknowledgement,
     one_introduction,
+    said_once,
     tidy_cyrillic,
     with_introduction,
     without_card_text,
@@ -122,6 +132,8 @@ class Turn:
     slots: Sequence[datetime]
     # In the appointment book already, for a visit still to come.
     booked: bool
+    # The address typed in the dashboard.
+    address: str
 
 
 async def decide(
@@ -135,12 +147,14 @@ async def decide(
     images: Sequence[Mapping[str, Any]],
     script: str | None = None,
     about: str = "",
+    address: str = "",
 ) -> Answer | None:
     """The reply to this message, or None when there is none to send.
 
     `about` is what the messages do not say themselves: the days they were
-    written on, the visit already booked (app.services.agent.moment)."""
-    turn = _turn(profile, user_message, history, now_local, slots, images, script, about)
+    written on, the visit already booked (app.services.agent.moment).
+    `address` is the dashboard's own (app.services.agent.address)."""
+    turn = _turn(profile, user_message, history, now_local, slots, images, script, about, address)
     drafted = await _draft(provider, turn)
     if drafted is None:
         return None
@@ -169,6 +183,7 @@ def _turn(
     images: Sequence[Mapping[str, Any]],
     script: str | None,
     about: str = "",
+    address: str = "",
 ) -> Turn:
     turns = list(history or [])
     own = [str(t["content"]) for t in turns if t.get("role") == "assistant"]
@@ -179,6 +194,9 @@ def _turn(
     if script in SCRIPT_NAMES:
         system += f"\n## THE PATIENT WRITES IN: {SCRIPT_NAMES[script]} -- answer in it.\n"
     patient_before = [str(t["content"]) for t in turns if t.get("role") == "user"]
+    booked = has_visit(about)
+    system += address_note(profile, address)
+    system += wish_notes(turns, user_message, now_local, slots, booked)
     intake, second = this_patient(turns, user_message)
     return Turn(
         profile=profile,
@@ -196,7 +214,8 @@ def _turn(
         second=second,
         now=now_local,
         slots=slots,
-        booked=has_visit(about),
+        booked=booked,
+        address=address,
     )
 
 
@@ -362,6 +381,8 @@ def _text(answer: Answer, turn: Turn) -> None:
     one_booking_promise(answer)
     drop_early_reassurance(answer)
     one_acknowledgement(answer)
+    no_call_now(answer)
+    no_harmless(answer, turn.script)
     drop_payment_nag(answer, turn.own, turn.user_message)
     minor_with_parent(answer, turn.history, turn.own, turn.user_message, turn.script)
     if turn.script == "ru":
@@ -385,8 +406,10 @@ def _text(answer: Answer, turn: Turn) -> None:
         for m in answer.messages
     ]
     answer.messages = [
-        m for m in (without_card_text(tidy_cyrillic(m)) for m in answer.messages) if m
+        m for m in (without_card_text(tidy_cyrillic(m), turn.script) for m in answer.messages) if m
     ]
+    right_address(answer, turn.profile, turn.script, turn.address)
+    said_once(answer)
 
 
 async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -> Answer | None:
@@ -431,8 +454,9 @@ def _safety(answer: Answer, turn: Turn) -> None:
             logger.warning("agent_emergency_net")
             answer.messages = [line]
             answer.cards = []
+            answer.closing = None
             answer.handoff = True
-    if COMPLAINT_ABOUT_US.search(turn.user_message):
+    if COMPLAINT_ABOUT_US.search(turn.user_message) or NOBODY_CALLED.search(turn.user_message):
         answer.handoff = True
 
 
@@ -462,10 +486,20 @@ def _cards_and_payment(answer: Answer, turn: Turn) -> None:
     no_card_number_with_operation(answer, turn.user_message)
     no_card_number_to_a_complaint(answer, turn.user_message)
     card_only_with_a_booking(answer, turn.user_message)
-    with_card(answer, turn.profile, turn.own, turn.script, turn.user_message)
+    if cannot_pay([*patient, turn.user_message]):
+        no_card_when_they_cannot_pay(answer, turn.script)
+    else:
+        with_card(answer, turn.profile, turn.own, turn.script, turn.user_message)
     known = {str(i.get("topic")) for i in turn.images}
     fresh = [c for c in dict.fromkeys(answer.cards) if c in known and c not in turn.cards_sent]
     answer.cards = fresh[:2]
+    close_after_price(
+        answer,
+        turn.profile,
+        turn.own,
+        turn.script,
+        price_guard.asks_price(turn.user_message, patient[-1:]),
+    )
 
 
 def render(
@@ -487,6 +521,9 @@ def render(
     for topic in answer.cards:
         image = by_topic[topic]
         text += f" [[IMAGE:{image['url']}|{image.get('title', '')}]]"
+    if answer.closing:
+        # After the pictures when there are any, a bubble of its own either way.
+        text += f" {answer.closing}" if answer.cards else f" {bubbles.MARKER} {answer.closing}"
     if answer.lead:
         lead = answer.lead
         note = (lead.get("note") or "AGENT").replace("|", "/").replace("]", ")")[:280]

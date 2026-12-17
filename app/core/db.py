@@ -14,7 +14,9 @@ from app.core.config import get_settings
 
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().database_url)
+    # Checked before use: the hosted Postgres closes idle connections, and the
+    # doctor's Telegram loop met a closed one four times in two days.
+    return create_async_engine(get_settings().database_url, pool_pre_ping=True)
 
 
 @lru_cache

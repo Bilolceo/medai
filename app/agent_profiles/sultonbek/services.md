@@ -49,7 +49,7 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour
   after the operation; injections about 5 days; stitches removed in 7–10 days; sex after about a week; training
   after 3–4 weeks.
-  Words: varikosele, varikotsele, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
+  Words: varikosele, varikotsele, varikasele, varikasli, valikosel, vorikosel, varikatsel, varakatsel, varik, варикоцеле, варикацеле, варикасел, "moyakda tomir".
 - **op:gidrotsele — Hydrocele, Winkelmann method: 5 000 000 so'm**, everything included: tests, the operation, the
   dressing change for one day (Dr Sultonbek's card, 2026-12-09). To the patient it is "vodyanka (gidrotsele)" /
   "водянка (гидроцеле)" — never the English "hydrocele". If anaesthesia (narkoz) and its tests are needed,

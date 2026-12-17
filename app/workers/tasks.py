@@ -195,7 +195,7 @@ async def _held_back(
                 .scalars()
                 .all()
             )
-            if any(not any(handoff.same_message(t, o) for o in ours) for t in sent):
+            if any(not any(handoff.one_of_ours(t, o) for o in ours) for t in sent):
                 return "reply_dropped_clinic_took_over"
     if may_wait and any(
         sender == MessageSender.PATIENT
@@ -1646,9 +1646,9 @@ ATTACHMENT_RECEIVED = {
     },
 }
 ATTACHMENT_GREETINGS = {
-    "uz-latn": "Assalomu alaykum. Savolingiz bo'lsa yozing.",
-    "uz-cyrl": "Ассалому алайкум. Саволингиз бўлса ёзинг.",
-    "ru": "Здравствуйте. Если есть вопрос, напишите.",
+    "uz-latn": "Assalomu alaykum. Savollaringiz bo'lsa, yozib qoldirishingiz mumkin.",
+    "uz-cyrl": "Ассалому алайкум. Саволларингиз бўлса, ёзиб қолдиришингиз мумкин.",
+    "ru": "Здравствуйте. Если есть вопросы, можете написать их здесь.",
 }
 
 

@@ -48,6 +48,7 @@ from app.services import (
     spelling,
 )
 from app.services import persona as persona_service
+from app.services.agent.address import from_dashboard
 from app.services.appointment import CLINIC_TIMEZONE
 from app.services.language import (
     clear_script,
@@ -422,6 +423,10 @@ async def generate_answer(
                     images=images,
                     script=conversation_script(history, user_message),
                     about=about,
+                    address=from_dashboard(
+                        str(agent_settings.get("clinic_address") or ""),
+                        str(agent_settings.get("clinic_landmark") or ""),
+                    ),
                 )
             except Exception:  # noqa: BLE001 - the patient still gets an answer
                 # OpenAI down, out of credit, a timeout: the scripted flow answers

@@ -165,6 +165,11 @@ def no_card_number_to_a_complaint(answer: "Answer", user_message: str) -> None:
         _strip_card_numbers(answer)
 
 
+# A photo with "chek" beside it is the receipt itself: "Chek rasmini oldim" got
+# the card number put in front of it (model check, 2026-12-17).
+_SENT_RECEIPT = re.compile(r"(?is)📷.*\b(?:chek|чек)\b|\b(?:chek|чек)\b.*📷")
+
+
 def with_card(
     answer: "Answer",
     profile: str,
@@ -177,7 +182,7 @@ def with_card(
     card, and the receipt that came was taken for a result. Not when the
     receipt is asked for to check a payment made or complained about."""
     card = payment_card(profile)
-    if card is None or _no_card_for(user_message):
+    if card is None or _no_card_for(user_message) or _SENT_RECEIPT.search(user_message):
         return
     text = " ".join(answer.messages)
     if CARD_NUMBER.search(text) or any(CARD_NUMBER.search(m) for m in own[-3:]):

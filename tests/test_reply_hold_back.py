@@ -165,6 +165,34 @@ async def test_the_assistants_own_echo_does_not_hold_its_next_reply(
     assert [text for _, _, text in sent] == [MODEL_REPLY]
 
 
+async def test_the_echo_of_its_own_second_bubble_does_not_hold_the_reply(
+    db_session: AsyncSession, seed: Seed, as_tenant: AsTenant
+) -> None:
+    """Live, 2026-12-17 15:17: the second bubble's echo came after the
+    patient's next question, was taken for the clinic, and the answer was lost."""
+    asked = datetime.now(UTC) + timedelta(minutes=1)  # after the seeded messages
+    with as_tenant(seed.tenant_a.id):
+        await _message(
+            db_session,
+            seed,
+            MessageSender.BOT,
+            "Varikotsele -- tomirlar kengayishi.\n\nBu holat qachondan beri bor?",
+            asked - timedelta(seconds=5),
+        )
+        await _message(db_session, seed, MessageSender.PATIENT, "Davosi bormi?", asked)
+    redis = FakeRedis()
+    await clinic_echoes.note(
+        redis,
+        str(seed.a.channel.id),
+        SENDER,
+        "Bu holat qachondan beri bor?",
+        asked + timedelta(seconds=2),
+    )
+
+    sent = await _answer(db_session, seed, FakeLLMProvider(reply=MODEL_REPLY), redis)
+    assert [text for _, _, text in sent] == [MODEL_REPLY]
+
+
 async def test_an_automatic_reply_does_not_switch_the_assistant_off(
     db_session: AsyncSession, seed: Seed, as_tenant: AsTenant
 ) -> None:

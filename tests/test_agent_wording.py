@@ -14,13 +14,15 @@ def test_latin_letters_in_a_cyrillic_word_are_made_cyrillic() -> None:
 async def test_a_card_written_into_the_text_is_taken_out() -> None:
     model = Scripted(
         {
-            "messages": ["Narxi 9 000 000 so'm.\n\n📎 op:denervatsiya\n\nAvval konsultatsiya."],
+            "messages": [
+                "Narxi 9 000 000 so'm.\n\n📎 op:denervatsiya\n\nMahalliy og'riqsizlantirish."
+            ],
             "cards": ["op:denervatsiya"],
         }
     )
     answer = await answer_to(model, "denervatsiya narxi qancha")
     assert answer is not None
-    assert answer.messages == ["Narxi 9 000 000 so'm.\n\nAvval konsultatsiya."]
+    assert answer.messages == ["Narxi 9 000 000 so'm.\n\nMahalliy og'riqsizlantirish."]
     assert answer.cards == ["op:denervatsiya"]
 
 
