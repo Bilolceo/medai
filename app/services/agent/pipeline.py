@@ -37,7 +37,12 @@ from typing import Any
 
 from app.rag.llm import ChatMessage, LLMProvider
 from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
-from app.services.agent.address import address_note, right_address
+from app.services.agent.address import (
+    address_note,
+    correct_old_address,
+    right_address,
+    without_old_address,
+)
 from app.services.agent.after_price import close_after_price
 from app.services.agent.booking import (
     minor_with_parent,
@@ -170,6 +175,8 @@ async def decide(
     if priced is None:
         return None
     _cards_and_payment(priced, turn)
+    if not turn.emergency and not COMPLAINT_ABOUT_US.search(user_message):
+        correct_old_address(priced, turn.own, turn.profile, turn.script, turn.address)
     _safety(priced, turn)
     return priced
 
@@ -207,7 +214,11 @@ def _turn(
         own=own,
         cards_sent=cards_sent,
         system=system,
-        conversation=[*turns, ChatMessage(role="user", content=user_message)],
+        # The guards read what was really sent; the model, the corrected copy.
+        conversation=[
+            *without_old_address(turns, profile, script, address),
+            ChatMessage(role="user", content=user_message),
+        ],
         asked_again=bool(patient_before) and same_words(patient_before[-1], user_message),
         emergency=is_emergency(user_message),
         intake=intake,
@@ -486,7 +497,10 @@ def _cards_and_payment(answer: Answer, turn: Turn) -> None:
     no_card_number_with_operation(answer, turn.user_message)
     no_card_number_to_a_complaint(answer, turn.user_message)
     card_only_with_a_booking(answer, turn.user_message)
-    if cannot_pay([*patient, turn.user_message]):
+    # A complaint comes first: its card number is gone already, and somebody
+    # angry about their money is not invited to another consultation.
+    complains = COMPLAINT_ABOUT_US.search(turn.user_message)
+    if cannot_pay([*patient, turn.user_message]) and not complains:
         no_card_when_they_cannot_pay(answer, turn.script)
     else:
         with_card(answer, turn.profile, turn.own, turn.script, turn.user_message)

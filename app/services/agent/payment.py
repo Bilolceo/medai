@@ -160,9 +160,19 @@ def _no_card_for(user_message: str) -> bool:
     )
 
 
+_PAY_FIRST = re.compile(
+    r"(?i)\b(?:to['‘ʻ’`]?lab|тўлаб|после оплаты|оплатите и),?\s+"
+    r"(?=(?:chek|чек|пришлите|отправьте))(\w)"
+)
+
+
 def no_card_number_to_a_complaint(answer: "Answer", user_message: str) -> None:
+    """Nor told to pay: "To'lab, chek rasmini yuboring" is the receipt only."""
     if _no_card_for(user_message):
         _strip_card_numbers(answer)
+        answer.messages = [
+            _PAY_FIRST.sub(lambda found: found.group(1).upper(), m) for m in answer.messages
+        ]
 
 
 # A photo with "chek" beside it is the receipt itself: "Chek rasmini oldim" got

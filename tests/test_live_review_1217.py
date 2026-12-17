@@ -1,11 +1,14 @@
 """What the doctor's side marked as wrong on 2026-12-15/16, and what the read of
 every chat of those two days found."""
 
+import re
+
 import pytest
 
 from app.rag.llm import ChatMessage
 from app.services import agent, handoff, promo_images
 from app.services.agent.address import address_note, from_dashboard, typed_address
+from app.services.agent.model import load_profile
 from app.services.agent.promises import NOBODY_CALLED
 from app.services.agent.wishes import agreed_time, cannot_pay, day_asked
 from app.services.agent.wording import tidy_cyrillic, without_card_text
@@ -427,3 +430,102 @@ async def test_a_message_keeps_its_paragraphs_around_the_harm_line() -> None:
     answer = await answer_to(model, "zarari bormi")
     assert answer is not None and answer.messages[0].endswith("\n\nUyga ertasi kuni chiqasiz.")
     assert "Zarari yo'q" not in answer.messages[0]
+
+
+# --- the old guards and the new ones in one reply -------------------------------------
+
+PAYING = [{"role": "user", "content": "9:00"}, {"role": "assistant", "content": CARD}]
+
+
+async def test_a_complaint_outranks_having_no_card() -> None:
+    model = Scripted({"messages": ["Noqulaylik uchun uzr.", CARD]})
+    answer = await answer_to(model, "firibgarsizlar, kartam yo'q", PAYING)
+    assert answer is not None and answer.messages == ["Noqulaylik uchun uzr."]
+    assert answer.handoff and "CANNOT PAY" not in model.systems[0]
+
+
+async def test_not_booked_is_not_said_booked_beside_the_card() -> None:
+    said = ["Siz dushanba 09:00 ga yozildingiz.", CARD]
+    answer = await answer_to(Scripted({"messages": said}), "ha", OFFERED)
+    assert answer is not None
+    assert answer.messages == ["Siz dushanba 09:00 ga yozilishingiz mumkin.", CARD]
+
+
+async def test_the_price_and_the_address_asked_together() -> None:
+    said = [
+        "Gidrotsele narxi 5 000 000 so'm. Avval konsultatsiya.",
+        "CityMed, Novza metro yonida. Yoshingiz nechada?",
+    ]
+    model = Scripted({"messages": said, "cards": ["op:gidrotsele"]})
+    answer = await answer_to(model, "vodyanka narxi va manzil")
+    assert answer is not None
+    assert answer.messages == ["Gidrotsele narxi 5 000 000 so'm.", ADDRESS]
+    assert answer.closing == CLOSING
+
+
+async def test_an_emergency_outranks_a_price() -> None:
+    model = Scripted({"messages": ["Narxi 5 000 000 so'm."], "cards": ["op:gidrotsele"]})
+    answer = await answer_to(
+        model, "moyagim qattiq shishib ketdi, chidab bo'lmayapti, operatsiya narxi qancha"
+    )
+    assert answer is not None and answer.handoff
+    assert answer.closing is None and not answer.cards
+
+
+async def test_nobody_called_gets_no_card_and_a_person() -> None:
+    said = ["Uzr. Administratorimiz hozir qo'ng'iroq qiladi.", CARD]
+    answer = await answer_to(Scripted({"messages": said}), "hech kim tel qilmadi", PAYING)
+    assert answer is not None and answer.handoff
+    assert answer.messages == ["Uzr. Administratorimiz qo'ng'iroq qiladi."]
+
+
+# --- the old data must not come back -------------------------------------------------
+
+OLD_ADDRESS = (
+    "Manzil: CityMed klinikasi, Toshkent shahri, Farobiy ko'chasi 415-uy, Novza metro yonida."
+)
+TOLD_WRONG = [
+    {"role": "user", "content": "manzil qayerda"},
+    {"role": "assistant", "content": f"{OLD_ADDRESS}\n\nYoshingiz nechada?"},
+]
+
+
+async def test_the_model_never_reads_the_old_address_in_our_own_replies() -> None:
+    model = Scripted({"messages": ["Tushunarli.", "Bu holat qachondan beri bor?"]})
+    answer = await answer_to(model, "35", TOLD_WRONG)
+    read = " ".join(str(t["content"]) for t in model.seen[0])
+    assert "Novza" not in read and "Farobiy" not in read
+    assert ADDRESS in read and "Yoshingiz nechada?" in read
+    # And the patient who was given it is told the right one, before the question.
+    assert answer is not None
+    assert answer.messages == ["Tushunarli.", ADDRESS, "Bu holat qachondan beri bor?"]
+
+
+async def test_the_right_address_is_sent_once() -> None:
+    told = [
+        *TOLD_WRONG,
+        {"role": "user", "content": "35"},
+        {"role": "assistant", "content": ADDRESS},
+    ]
+    model = Scripted({"messages": ["Bu holat qachondan beri bor?"]})
+    answer = await answer_to(model, "ha", told)
+    assert answer is not None and answer.messages == ["Bu holat qachondan beri bor?"]
+
+
+async def test_asked_again_after_the_old_address_the_right_one_goes_out() -> None:
+    model = Scripted({"messages": [ADDRESS]})
+    answer = await answer_to(model, "manzil qayerda", TOLD_WRONG)
+    assert answer is not None and answer.messages == [ADDRESS]
+
+
+def test_no_old_text_in_the_rules_the_model_reads() -> None:
+    rules = " ".join(load_profile("sultonbek"))
+    assert not re.search(r"(?i)novza|farobiy|новза|фаробий", rules)
+
+
+@pytest.mark.parametrize("wrote", ["firibgarsizlar, kartam yo'q", "to'ladim, hech kim yozmadi"])
+async def test_a_complaint_is_not_told_to_pay(wrote: str) -> None:
+    said = ["Noqulaylik uchun uzr.", "To'lab, chek rasmini yuboring."]
+    answer = await answer_to(Scripted({"messages": said}), wrote, PAYING)
+    assert answer is not None
+    assert answer.messages == ["Noqulaylik uchun uzr.", "Chek rasmini yuboring."]

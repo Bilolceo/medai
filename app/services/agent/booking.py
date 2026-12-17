@@ -73,6 +73,10 @@ def same_kind_of_visit(
 _SAYS_BOOKED = (
     (re.compile(rf"(?i)\byozib qo{APOSTROPHE}yd(?:im|ik)\b"), "yozib qo'yishim mumkin"),
     (re.compile(r"(?i)\bёзиб қўйд(?:им|ик)\b"), "ёзиб қўйишим мумкин"),
+    # "Siz 09:00 ga yozildingiz" beside the card still to be paid to. Not
+    # "yozilgansiz": that is said of a visit the operator booked before.
+    (re.compile(r"(?i)\byozildingiz\b"), "yozilishingiz mumkin"),
+    (re.compile(r"(?i)\bёзилдингиз\b"), "ёзилишингиз мумкин"),
     (
         re.compile(r"(?i)\b(?:я\s+)?(?:вас\s+записал[аи]?|записал[аи]?\s+вас)\b"),
         "могу записать вас",

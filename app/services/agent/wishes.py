@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from app.rag.llm import ChatMessage
 from app.services.agent.model import Answer
 from app.services.agent.patterns import A_TIME, CARD_NUMBER, times_in
+from app.services.agent.safety import COMPLAINT_ABOUT_US
 
 ASKS_TO_COME = re.compile(
     r"(?i)\b(?:(?P<today>bugun|бугун|сегодня)|(?P<tomorrow>ertaga|эртага|завтра))\w*\b"
@@ -112,7 +113,7 @@ def wish_notes(
     """What the model is told about this message."""
     patient = [str(t["content"]) for t in history or [] if t.get("role") == "user"]
     patient.append(user_message)
-    if cannot_pay(patient):
+    if cannot_pay(patient) and not COMPLAINT_ABOUT_US.search(user_message):
         return (
             "\n## THE PATIENT CANNOT PAY BY CARD\nNo card number, no receipt, and not"
             ' "administratorimiz aytadi": invite them to the consultation AT THE CLINIC instead'

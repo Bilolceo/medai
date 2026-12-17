@@ -9,8 +9,10 @@ bo'lmasa, nima keragi bor", 2026-12-16): what is typed there is what patients
 are told, except the known wrong one."""
 
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 
+from app.rag.llm import ChatMessage
 from app.services.agent.model import Answer, load_profile
 from app.services.agent.patterns import same_words
 
@@ -74,12 +76,53 @@ def address_note(profile: str, typed: str) -> str:
     )
 
 
-def right_address(answer: Answer, profile: str, script: str | None, typed: str = "") -> None:
+def _line(profile: str, script: str | None, typed: str) -> str | None:
     place = typed_address(profile, typed)
     if place:
-        line: str | None = _LABEL.get(script or "uz-latn", "Manzil") + ": " + place
-    else:
-        line = address(profile, script if script in _IN_RULES else "uz-latn")
+        return _LABEL.get(script or "uz-latn", "Manzil") + ": " + place
+    return address(profile, script if script in _IN_RULES else "uz-latn")
+
+
+def without_old_address(
+    turns: Sequence[ChatMessage], profile: str, script: str | None, typed: str = ""
+) -> list[ChatMessage]:
+    """The conversation as the model reads it: our own earlier replies with the
+    right address where the wrong one stood, so there is nothing to copy it from."""
+    clean: list[ChatMessage] = []
+    for turn in turns:
+        text = str(turn["content"])
+        if turn.get("role") == "assistant" and _OLD.search(text):
+            said = Answer(messages=text.split("\n\n"))
+            right_address(said, profile, script, typed)
+            turn = ChatMessage(role="assistant", content="\n\n".join(said.messages))
+        clean.append(turn)
+    return clean
+
+
+def correct_old_address(
+    answer: Answer, own: Sequence[str], profile: str, script: str | None, typed: str = ""
+) -> None:
+    """Somebody who was given the wrong address gets the right one with the next
+    reply, asked or not, once: they may already be on their way to the other one."""
+    line = _line(profile, script, typed)
+    place = typed_address(profile, typed)
+
+    def right(text: str) -> bool:
+        return bool(_HERE.search(text) or (place and place in text))
+
+    wrong = [i for i, text in enumerate(own) if _OLD.search(text)]
+    if line is None or not wrong or any(right(text) for text in own[wrong[-1] + 1 :]):
+        return
+    if not answer.messages or any(right(message) for message in answer.messages):
+        return
+    # Before the question, which stays the last thing said.
+    at = len(answer.messages) - ("?" in answer.messages[-1])
+    answer.messages.insert(at, line)
+
+
+def right_address(answer: Answer, profile: str, script: str | None, typed: str = "") -> None:
+    place = typed_address(profile, typed)
+    line = _line(profile, script, typed)
     if line is None:
         return
     messages: list[str] = []
