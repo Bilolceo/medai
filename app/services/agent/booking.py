@@ -4,7 +4,7 @@ parent."""
 
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.rag.llm import ChatMessage
 from app.services import booking_notice
@@ -119,6 +119,18 @@ _A_DAY = re.compile(
 _DAY_REMEMBERED = 6
 
 
+def _this_evening(times: set[str], today: datetime) -> datetime | None:
+    """The evening online hours are not in the book: today, when the hour is
+    still to come, else the next day the doctor works."""
+    hour, minute = map(int, min(times).split(":"))
+    if not 19 <= hour < 22:
+        return None
+    at = today.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if at <= today:
+        at += timedelta(days=1)
+    return at + timedelta(days=1) if at.weekday() == 6 else at
+
+
 def time_with_its_day(
     answer: "Answer",
     history: Sequence[ChatMessage] | None,
@@ -141,6 +153,8 @@ def time_with_its_day(
                 continue
             at = next((s for s in slots if f"{s.astimezone(today.tzinfo):%H:%M}" in times), None)
             found = re.search(rf"(?i)(?:\b(?:soat|соат|на|в)\s+)?{A_TIME.pattern}", sentence)
+            if at is None and found is not None:
+                at = _this_evening(times, today)
             if at is None or found is None:
                 return
             day = booking_notice.day_word(

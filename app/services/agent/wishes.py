@@ -24,6 +24,8 @@ ASKS_TO_COME = re.compile(
     r"[^.!?\n]{0,30}?(?:mumkin|bo.?lad|мумкин|бўлад|булад|болад|можно|\?)"
     r"|(?:можно|могу)[^.!?\n]{0,20}(?:(?P<today2>сегодня)|(?P<tomorrow2>завтра))"
     r"[^.!?\n]{0,20}(?:прийти|приехать|подойти|подъехать)"
+    r"|(?:можно|могу)[^.!?\n]{0,20}(?:прийти|приехать|подойти|подъехать)[^.!?\n]{0,20}"
+    r"(?:(?P<today3>сегодня)|(?P<tomorrow3>завтра))"
 )
 
 _CANNOT_PAY = re.compile(
@@ -66,7 +68,7 @@ def day_asked(user_message: str, now: datetime) -> datetime | None:
     found = ASKS_TO_COME.search(user_message)
     if found is None:
         return None
-    return now + timedelta(days=1 if found["tomorrow"] or found["tomorrow2"] else 0)
+    return now + timedelta(days=1 if any(found[f"tomorrow{n}"] for n in ("", "2", "3")) else 0)
 
 
 _YES = re.compile(
@@ -103,6 +105,53 @@ def cannot_pay(patient: Sequence[str]) -> bool:
     return False
 
 
+# "Pulni kelganda beraman, yozib qo'ying 901234567" got "Qayd qilaman, qabulda
+# to'lov qilasiz" (model check, 2026-12-17): the time is held by the 50%.
+PAYS_ON_ARRIVAL = re.compile(
+    r"(?i)(?:kelgan(?:da|imda|dan)|kelib|borgan(?:da|imda)|borib|joyi(?:da)?|o.sha yerda)\s+"
+    r"(?:\w+\s+)?(?:to.la(?:y|sam|b)|ber(?:a|sam)|qilaman)\w*"
+    r"|(?:келган(?:да|имда)|келиб|борган(?:да|имда)|бориб|жойида)\s+(?:\w+\s+)?"
+    r"(?:т[ўу]ла(?:й|сам|б)|бер(?:а|сам)|қиламан|киламан)\w*"
+    r"|(?:оплачу|заплачу|оплата|отдам)[^.!?]{0,20}(?:на месте|при[её]ме|в клинике|когда приду)"
+    r"|(?:на месте|когда приду)[^.!?]{0,20}(?:оплач|заплач|отдам)"
+)
+_PAY_THERE = re.compile(
+    r"(?i)(?:qabulda|kelganda|kelganingizda|klinikada|joyida|o.sha yerda)\s+"
+    r"(?:\w+\s+)?to.l(?:ov|ay)"
+    r"|(?:қабулда|келганда|келганингизда|клиникада|жойида)\s+(?:\w+\s+)?т[ўу]л(?:ов|ай)"
+    r"|(?:оплатите|оплата) (?:на месте|на при[её]ме|в клинике)"
+)
+_HELD_BY_THE_HALF = {
+    "uz-latn": "Vaqt konsultatsiyaning 50% oldindan to'langanda band qilinadi,"
+    " qolgan qismi qabul kuni to'lanadi.",
+    "uz-cyrl": "Вақт консультациянинг 50% олдиндан тўланганда банд қилинади,"
+    " қолган қисми қабул куни тўланади.",
+    "ru": "Время закрепляется после предоплаты 50% консультации,"
+    " остальное оплачивается в день приёма.",
+}
+
+
+def held_by_the_half(answer: Answer, user_message: str, script: str | None) -> None:
+    """Paying on arrival is neither agreed to nor booked; the 50% is explained."""
+    if not PAYS_ON_ARRIVAL.search(user_message):
+        return
+    if answer.lead is not None:
+        answer.lead.pop("at", None)
+        answer.lead["note"] = f"OLDINDAN TO'LAMAGAN. {answer.lead.get('note', '')}".strip()
+    kept = []
+    for message in answer.messages:
+        rest = " ".join(
+            x
+            for x in re.split(r"(?<=[.!?])\s+", message)
+            if "50" in x or not (_BOOKED.search(x) or _PAY_THERE.search(x))
+        ).strip()
+        if rest:
+            kept.append(rest)
+    if not any(re.search(r"50 ?%", m) for m in kept):
+        kept.insert(0, _HELD_BY_THE_HALF.get(script or "uz-latn", _HELD_BY_THE_HALF["uz-latn"]))
+    answer.messages = kept[:4]
+
+
 def wish_notes(
     history: Sequence[ChatMessage] | None,
     user_message: str,
@@ -123,6 +172,14 @@ def wish_notes(
             " Once a day and time are agreed and the number is there, record a lead with the"
             ' note "kartasi yo\'q, oldindan to\'lamagan" and no "at": they are NOT booked, never'
             ' say so -- "Administratorimiz bog\'lanib, vaqtni tasdiqlaydi."\n'
+        )
+    if PAYS_ON_ARRIVAL.search(user_message) and not COMPLAINT_ABOUT_US.search(user_message):
+        return (
+            "\n## THE PATIENT WANTS TO PAY ON ARRIVAL\nNot agreed to and not booked: say calmly"
+            " that the time is held by the 50% paid ahead, that it is part of the consultation"
+            " price and the rest is paid on the day. No pressure. With their number there, record a"
+            ' lead with no "at" and say the administrator will contact them; else go on with'
+            " the next step.\n"
         )
     agreed = None if booked else agreed_time(history, user_message)
     if agreed is not None:

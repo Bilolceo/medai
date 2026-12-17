@@ -82,3 +82,53 @@ def close_after_price(
     if own and _SAID_CLOSING.search(own[-1]):
         return  # said under the price before this one: not twice running
     answer.closing = CLOSING.get(script or "uz-latn", CLOSING["uz-latn"])
+
+
+# "Ikki tomonlama operatsiya nechchi pul bo'ladi" got the one price again (live,
+# 2026-12-17): the doctor gave none for both sides, and the patient is told so.
+_BOTH_SIDES = re.compile(
+    r"(?i)\b(?:ikki|ikkala|2)\s*(?:ta\s+)?(?:tomon|taraf)|\b(?:икки|иккала|2)\s*(?:та\s+)?(?:томон|тараф)"
+    r"|двусторон|двухсторон|с (?:двух|обеих) сторон"
+)
+_BOTH_SIDES_WORD = re.compile(
+    r"(?i)\b(?:ikki|ikkala|2)\s*(?:ta\s+)?(?:tomon|taraf)\w*\s*"
+    r"|\b(?:икки|иккала|2)\s*(?:та\s+)?(?:томон|тараф)\w*\s*"
+    r"|\b(?:двусторон|двухсторон)\w*\s*|\s*с (?:двух|обеих) сторон"
+)
+_BOTH_SIDES_PRICE = {
+    "uz-latn": "Ikki tomonlama bo'lsa, narxini doktor ko'rikda aniq aytadi.",
+    "uz-cyrl": "Икки томонлама бўлса, нархини доктор кўрикда аниқ айтади.",
+    "ru": "Если с двух сторон, цену врач точно скажет на осмотре.",
+}
+
+
+def _without_both_sides(sentence: str) -> str:
+    left = _BOTH_SIDES_WORD.sub("", sentence)
+    return left[:1].upper() + left[1:]
+
+
+def both_sides_price(
+    answer: Answer, user_message: str, script: str | None, price_asked: bool
+) -> None:
+    if not price_asked or not _BOTH_SIDES.search(user_message):
+        return
+    # "2 томонлама 4 500 000 сўм": the one price given as the price of both.
+    answer.messages = [
+        (
+            " ".join(
+                _without_both_sides(x) if price_guard.amounts(x) else x
+                for x in re.split(r"(?<=[.!?])\s+", m)
+            )
+            if price_guard.amounts(m)
+            else m
+        )
+        for m in answer.messages
+    ]
+    if any(_BOTH_SIDES.search(m) for m in answer.messages):
+        return
+    line = _BOTH_SIDES_PRICE.get(script or "uz-latn", _BOTH_SIDES_PRICE["uz-latn"])
+    at = next((i for i, m in enumerate(answer.messages) if price_guard.amounts(m)), None)
+    if at is None:
+        answer.messages.insert(0, line)
+    else:
+        answer.messages[at] = f"{answer.messages[at]} {line}"

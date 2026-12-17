@@ -6,9 +6,10 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 
-from app.services import price_guard
+from app.rag.llm import ChatMessage
+from app.services import phone_check, price_guard
 from app.services.agent.model import Answer, load_profile
-from app.services.agent.patterns import A_TIME, CARD_NUMBER, PROMISES_BOOKING
+from app.services.agent.patterns import A_TIME, CARD_NUMBER, PROMISES_BOOKING, times_in
 from app.services.agent.safety import COMPLAINT_ABOUT_US
 
 # "o'ttiz million so'm", "тўрт миллион беш юз минг": a sum in words, which the
@@ -76,8 +77,8 @@ def drop_payment_nag(answer: "Answer", own: Sequence[str], user_message: str) ->
         return
     earlier = {t.group(0) for turn in own for t in A_TIME.finditer(turn)}
     new_time = {t.group(0) for m in answer.messages for t in A_TIME.finditer(m)} - earlier
-    if answer.lead is not None or new_time:
-        return  # a new time or the booking itself: its card and receipt stay
+    if answer.lead is not None or new_time or phone_check.read(user_message):
+        return  # their number: a new time or the booking itself: its card and receipt stay
     if _DONE.match(user_message) or not re.search(r"\w", user_message):
         return
     kept = []
@@ -200,7 +201,11 @@ def with_card(
     timed = bool(A_TIME.search(text))
     priced_reply = bool(price_guard.amounts(text))
     if not _ASKS_RECEIPT.search(text):
-        if timed and priced_reply and PROMISES_BOOKING.search(text):
+        # One time, the price with its 50%, nothing asked: a booking whose card was
+        # forgotten, "yozib qo'yaman" said or not (local model check, 2026-12-17).
+        one_time = len(times_in(" ".join(t.group(0) for t in A_TIME.finditer(text)))) == 1
+        agreed = one_time and "?" not in text and re.search(r"50 ?%", text)
+        if timed and priced_reply and (PROMISES_BOOKING.search(text) or agreed):
             wording = _CARD_AND_RECEIPT.get(script or "uz-latn", _CARD_AND_RECEIPT["uz-latn"])
             answer.messages.append(wording.format(card=card))
         return
@@ -215,6 +220,74 @@ def with_card(
     at = next(i for i, m in enumerate(answer.messages) if _ASKS_RECEIPT.search(m))
     priced = bool(price_guard.amounts(answer.messages[at]))
     answer.messages.insert(at + 1 if priced else at, line)
+
+
+_PAYMENT_CAME = re.compile(
+    r"(?i)📷|📎|📄|\bchek(?!l)|\bчек(?!л)|квитанц"
+    r"|to.?la(?:dim|b qo.?ydim|gan(?:man|im))|(?:tashla|o.?tkaz)(?:dim|ib qo.?ydim)"
+    r"|т[ўу]ла(?:дим|б қ[ўу]йдим|ган(?:ман|им))|(?:ташла|[ўу]тказ)дим|оплатил|перев[её]л"
+)
+_SAYS_IT_IS_PAID = re.compile(r"(?i)\s*[,(]?\s*(?:50 ?% )?to.?lan(?:di|gan)\)?")
+_SEND_RECEIPT = {
+    "uz-latn": "Raqamingizni oldim. Vaqtni band qilish uchun chek rasmini ham yuboring.",
+    "uz-cyrl": "Рақамингизни олдим. Вақтни банд қилиш учун чек расмини ҳам юборинг.",
+    "ru": "Номер записал. Чтобы закрепить время, пришлите ещё фото чека.",
+}
+
+
+def no_booking_before_the_receipt(
+    answer: Answer,
+    history: Sequence[ChatMessage],
+    user_message: str,
+    script: str | None,
+) -> None:
+    """The time goes in the appointment book only once a receipt, or word of the
+    payment, came after the card. With the number known early the model booked
+    "10:00 da boraman" as paid, before the card was even given (local model
+    check, 2026-12-17)."""
+    number = phone_check.read(user_message)
+    if (answer.lead is None or "at" not in answer.lead) and number is None:
+        return
+    turns = [*history, ChatMessage(role="user", content=user_message)]
+    card = next(
+        (
+            i
+            for i in range(len(turns) - 1, -1, -1)
+            if turns[i].get("role") == "assistant" and CARD_NUMBER.search(str(turns[i]["content"]))
+        ),
+        None,
+    )
+    since = turns[card:] if card is not None else turns[-8:]
+    if any(_PAYMENT_CAME.search(str(t["content"])) for t in since if t.get("role") == "user"):
+        return
+    if answer.lead is None or "at" not in answer.lead:
+        # The number alone, right after the card: "Rahmat." and the conversation
+        # stood still (model check, 2026-12-17).
+        bare = len(re.findall(r"[^\W\d]{3,}", user_message)) <= 2
+        if (
+            not bare
+            or card is None
+            or len(turns) - card > 3
+            or _ASKS_RECEIPT.search(" ".join(answer.messages))
+        ):
+            return
+        if not any("?" in m for m in answer.messages):
+            answer.messages = [_SEND_RECEIPT.get(script or "uz-latn", _SEND_RECEIPT["uz-latn"])]
+        return
+    if card is None:
+        answer.lead = None  # the card comes first: nothing for the administrator yet
+        return
+    answer.lead.pop("at")
+    note = _SAYS_IT_IS_PAID.sub("", answer.lead.get("note", ""))
+    answer.lead["note"] = f"CHEK HALI YO'Q. {note}".strip()
+    if not any(_ASKS_RECEIPT.search(m) and "?" not in m for m in answer.messages) or any(
+        _AS_IF_PAID.search(m) for m in answer.messages
+    ):
+        answer.messages = [_SEND_RECEIPT.get(script or "uz-latn", _SEND_RECEIPT["uz-latn"])]
+
+
+# "Chek tekshirilgach siz ertaga 09:00 ga yozilasiz": said of a receipt that came.
+_AS_IF_PAID = re.compile(r"(?i)chek\w* tekshiril|чек\w* текширил|провер\w* чек|чек\w* провер")
 
 
 @lru_cache

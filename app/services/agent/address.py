@@ -120,6 +120,33 @@ def correct_old_address(
     answer.messages.insert(at, line)
 
 
+# "Manzil qayerda?" beside a price and "qanday bog'lansam bo'ladi?": three ad
+# buttons in one message, and the address was the one left out (model check,
+# 2026-12-17). "Manzilim ..." is the patient's own.
+ASKS_ADDRESS = re.compile(
+    r"(?i)\b(?:manzil(?!im)|adres(?!im)|lokats|lokasi|joylashgan|qayerdasiz|qatdasiz)\w*"
+    r"|\b(?:klinika\w*|shifoxona\w*)\s+qa(?:ye|e)r|\bqa(?:ye|e)rga\s+(?:kel|bor)"
+    r"|^\W*qa(?:ye|e)rga\W*$"
+    r"|\b(?:манзил(?!им)|адрес(?!им)|локац|жойлашган|[қк]аердасиз)\w*"
+    r"|\bклиника\w*\s+[қк]аер|\b[қк]аерга\s+(?:кел|бор)|^\W*[қк]аерга\W*$"
+    r"|где вы (?:находитесь|расположен)|куда (?:приехать|подъехать|приходить)"
+)
+
+
+def address_when_asked(
+    answer: Answer, user_message: str, profile: str, script: str | None, typed: str = ""
+) -> None:
+    """The address asked in this message is in the reply, whatever else was asked."""
+    line = _line(profile, script, typed)
+    place = typed_address(profile, typed)
+    if line is None or not answer.messages or not ASKS_ADDRESS.search(user_message):
+        return
+    if any(_HERE.search(m) or (place and place in m) for m in answer.messages):
+        return
+    at = len(answer.messages) - (answer.messages[-1].rstrip().endswith("?"))
+    answer.messages.insert(at, line)
+
+
 def right_address(answer: Answer, profile: str, script: str | None, typed: str = "") -> None:
     place = typed_address(profile, typed)
     line = _line(profile, script, typed)

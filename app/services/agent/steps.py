@@ -18,6 +18,7 @@ from app.services.agent.patterns import (
     same_words,
     times_in,
 )
+from app.services.agent.promises import ASKS_HARM
 from app.services.agent.wishes import ASKS_TO_COME, agreed_time, cannot_pay
 
 
@@ -393,7 +394,7 @@ def step_problems(
             f'It asks which operation, but the patient already named one ("{named}") and asks its'
             " price: give that operation's price and its card, do not list the others."
         )
-    said = [] if asked_again else _said_before(answer, own)
+    said = [] if asked_again or ASKS_HARM.search(user_message) else _said_before(answer, own)
     if said and len(said) == len(answer.messages):
         found["said_before"] = (
             "It only repeats what you already wrote earlier. Do not say it again: take the"
@@ -419,7 +420,7 @@ def cut_what_is_wrong(
     if not no_times and "visit" in _too_early(answer, user_message, history):
         untimed = [m for m in answer.messages if not A_TIME.search(m)]
         answer.messages = untimed or answer.messages
-    said = [] if asked_again else _said_before(answer, own)
+    said = [] if asked_again or ASKS_HARM.search(user_message) else _said_before(answer, own)
     if said and len(said) < len(answer.messages):
         answer.messages = [m for m in answer.messages if m not in said]
 
