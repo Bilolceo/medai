@@ -86,12 +86,28 @@ def no_call_now(answer: Answer) -> None:
 # already said (live, 2026-12-17).
 ASKS_HARM = re.compile(
     r"(?i)\b(?:zarar|xavf|havf|asorat|ziyon|zoyon|зарар|хавф|асорат|зиён|зиен)\w*"
-    r"[^.!?\n]{0,40}(?:mi\b|ми\b|mikan|микан|\?)"
+    r"[^.!?\n]{0,40}(?:mi\b|ми\b|mikan|микан|\?|\b(?:yo\W?qm|й[ўу][қк]м)\b)"
     r"|\b(?:опасно|вредно|последстви\w*|осложнени\w*|риск\w*)\b[^.!\n]{0,40}\?"
 )
 _ANSWERS_HARM = re.compile(
     r"(?i)(?:doktor|доктор|врач)[^.!?]{0,70}(?:ayt|tushuntir|javob|айт|тушунтир|жавоб|скаж|объясн|ответ)"
 )
+# ... about the harm, not "hammasini tushuntiradi": "Bunday holatlar doktorda
+# davolanadi, qabulda doktor hammasini batafsil tushuntiradi." left "zarari
+# yo'qmi?" unanswered (local model check, 2026-12-18).
+_ABOUT_HARM = re.compile(
+    r"(?i)xavf|havf|zarar|asorat|ziyon|хавф|зарар|асорат|зиён|вред|опасн|риск|осложн|последств"
+    r"|\bbuni\b|\bbu haqda|\bбуни\b|\bбу ҳақда|\bбу хақда|об этом|savolingiz|саволингиз"
+)
+
+
+def _answers(message: str) -> bool:
+    return any(
+        _ANSWERS_HARM.search(s) and _ABOUT_HARM.search(s)
+        for s in re.split(r"(?<=[.!?])\s+", message)
+    )
+
+
 _DOCTOR_SAYS_AGAIN = {
     "uz-latn": "Buni aniq doktorning o'zi konsultatsiyada aytadi.",
     "uz-cyrl": "Буни аниқ докторнинг ўзи консультацияда айтади.",
@@ -109,7 +125,7 @@ def answers_harm(answer: Answer, own: Sequence[str], user_message: str, script: 
     said = any(line in turn for turn in own)
     if said:
         answer.messages = [m.replace(line, again) for m in answer.messages]
-    if any(_ANSWERS_HARM.search(m) for m in answer.messages):
+    if any(_answers(m) for m in answer.messages):
         return
     at = 1 if answer.messages and not answer.messages[0].rstrip().endswith("?") and not own else 0
     answer.messages.insert(at, again if said else line)

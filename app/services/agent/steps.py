@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from app.rag.llm import ChatMessage
 from app.services import price_guard, promo_images
+from app.services.agent import size_or_implant
 from app.services.agent.model import Answer
 from app.services.agent.patterns import (
     A_TIME,
@@ -45,7 +46,11 @@ INTAKE = {
     ),
     "treated": re.compile(
         r"(?i)davolanganmisiz|ko.rsatganmisiz|ko.ringanmisiz|даволанганмисиз|кўрсатганмисиз"
-        r"|кўринганмисиз|лечились"
+        r"|кўринганмисиз|лечились|лечили\b"
+        # Its words for a size question (size_or_implant).
+        r"|erek[ts]\w*\s+(?:bilan\s+)?(?:bog.liq\s+)?muammo\w*\s+(?:yo.qmi|bormi)"
+        r"|эрекц\w*\s+(?:билан\s+)?(?:бо[ғг]ли[қк]\s+)?муаммо\w*\s+(?:й[ўу][қк]ми|борми)"
+        r"|есть ли проблем\w* с эрекц"
     ),
     "age": re.compile(
         r"(?i)yoshingiz|nech(?:a|chi|anchi) yosh|ёшингиз|неч(?:а|чи|анчи) ёш|сколько вам лет"
@@ -143,7 +148,37 @@ def told_unasked(history: Sequence[ChatMessage] | None, user_message: str) -> se
     """Intake steps the patient told without being asked."""
     said = [str(t["content"]) for t in (history or []) if t.get("role") == "user"]
     said.append(user_message)
-    return {k for k, p in _TOLD.items() if any(p.search(t) for t in said)}
+    told = {k for k, p in _TOLD.items() if any(p.search(t) for t in said)}
+    if size_or_implant.topic(history, user_message) == "size" and size_or_implant.erection_told(
+        history, user_message
+    ):
+        told.add("treated")
+    return told
+
+
+def not_for_them(history: Sequence[ChatMessage] | None, user_message: str) -> set[str]:
+    """The steps that do not fit what the patient asks about: no "qachondan
+    beri" to a size or implant question (the owner, 2026-12-18)."""
+    return {"since"} if size_or_implant.topic(history, user_message) else set()
+
+
+def step_asked(step: str, history: Sequence[ChatMessage] | None, user_message: str) -> str:
+    """What the retry is told the next step asks."""
+    found = size_or_implant.topic(history, user_message)
+    if step == "treated" and found:
+        return size_or_implant.ASKED[found]
+    return STEP_ASKED[step]
+
+
+def step_question(
+    step: str, script: str | None, history: Sequence[ChatMessage] | None, user_message: str
+) -> str:
+    """The doctor's own wording of the step, in the patient's alphabet."""
+    script = script if script in STEP_QUESTION else "uz-latn"
+    found = size_or_implant.topic(history, user_message)
+    if step == "treated" and found:
+        return size_or_implant.QUESTION[found][script]
+    return STEP_QUESTION[script][step]
 
 
 # The anamnesis in the doctor's order, then name and place (rules, steps 3-5).
@@ -197,12 +232,17 @@ def next_step(
     if not asked:
         return None
     known = answer.known or {}
+    # The message being answered now counts when it plainly is the answer
+    # ("36" to the age) -- else the last resort asked the age again.
+    plainly = {k for k in answered_steps(turns) if k in _LOOKS_ANSWERED}
     done = (
         answered_steps(history)
+        | plainly
         | skipped_steps(history, user_message)
         | told_unasked(history, user_message)
     )
     done |= {k for k in ("name", "place") if known.get(k)}
+    done |= not_for_them(history, user_message)
     return next((k for k in _STEPS[max(asked) :] if k not in done), None)
 
 
@@ -363,7 +403,19 @@ def step_problems(
     together: a known question asked again, a time before the place and the
     clinic/online choice, a line already said."""
     found: dict[str, str] = {}
-    asked = _asked_again(answer, history, user_message)
+    unfit = [
+        k
+        for k in not_for_them(history, user_message)
+        if INTAKE[k].search(" ".join(answer.messages))
+    ]
+    if unfit:
+        found["not_for_them"] = (
+            'It asks how long it has been ("qachondan beri"), but the patient asks about the'
+            " size or an implant -- there is no condition to time. Do not ask it; the next step is "
+            + step_asked("treated", history, user_message)
+            + "."
+        )
+    asked = [k for k in _asked_again(answer, history, user_message) if k not in unfit]
     told = [k for k in asked if k in answered_steps(history)]
     given_up = [k for k in asked if k not in told]
     if told:
@@ -414,7 +466,9 @@ def cut_what_is_wrong(
     """Cut out of the reply what is still wrong after the review: a question
     the patient already answered, a time before the patient chose to come, a
     bubble already sent word for word."""
-    asked = _asked_again(answer, history, user_message)
+    asked = sorted(
+        set(_asked_again(answer, history, user_message)) | not_for_them(history, user_message)
+    )
     if asked:
         answer.messages = [m for m in (_drop_questions(m, asked) for m in answer.messages) if m]
     if not no_times and "visit" in _too_early(answer, user_message, history):

@@ -43,6 +43,13 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   **Prosthesis asked without saying which** ("falloprotez narxi?", "protez qancha?"): both — op:falloprotez
   (one-component, 30 000 000 so'm) and op:falloprotez-uch (three-component, $12 000); which one fits, the doctor
   decides at the examination. Two-component: no price here — "doktor konsultatsiyada aytadi".
+  **The difference** ("farqi nima?", "nimasi bilan farq qiladi?", "1 bilan 2 ning farqi?" after the two prices;
+  the clinic's own words to a patient, 2026-12-17): "1 komponentli protezni qo'l bilan egib, kerakli holatga
+  keltirasiz. 3 komponentli protez pult (nasos) bilan ishlaydi. Qaysi biri sizga mosligini doktor ko'rikda
+  aytadi." (Cyrillic: "1 компонентли протезни қўл билан эгиб, керакли ҳолатга келтирасиз. 3 компонентли протез
+  пульт (насос) билан ишлайди. Қайси бири сизга мослигини доктор кўрикда айтади."; Russian: "Однокомпонентный
+  протез сгибают рукой в нужное положение, трёхкомпонентный работает с помпой. Какой вам подходит, врач скажет
+  на осмотре.") — nothing more about how they are built; the prices are not said again unless asked.
 - **op:varikosele — Varicocele, Marmar method: 4 500 000 so'm**, everything included (tests, operation, dressings).
   Enlarged testicular veins; the veins are tied under a microscope; whether it is needed is decided at the examination.
   After it (the doctor, 2026-12-08, "umumiy holatda"): about 30 minutes; local anaesthesia ("mahalliy

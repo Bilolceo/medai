@@ -317,3 +317,52 @@ async def test_a_wordless_message_minutes_later_is_a_person(
     assert conversation is not None
     await db_session.refresh(conversation)
     assert conversation.is_bot_enabled is False
+
+
+async def test_the_echoes_of_its_own_price_cards_do_not_hold_the_reply(
+    db_session: AsyncSession, seed: Seed, as_tenant: AsTenant
+) -> None:
+    """Live, 2026-12-17 18:00: "Qayerda qoyasiz ma zil" came while the two
+    prosthesis cards were going out; their wordless echoes were taken for a
+    person and the address was never sent."""
+    asked = datetime.now(UTC) + timedelta(minutes=1)  # after the seeded messages
+    with as_tenant(seed.tenant_a.id):
+        await _message(db_session, seed, MessageSender.PATIENT, "Qayerda qoyasiz ma zil", asked)
+        await _message(
+            db_session,
+            seed,
+            MessageSender.BOT,
+            "Falloprotez narxi: 30 000 000 so'm.\n\n📎 Falloprotez: narx va paket"
+            "\n\n📎 Falloprotez, 3 komponentli implant: narx va paket",
+            asked + timedelta(seconds=8),
+        )
+    redis = FakeRedis()
+    for n in (2, 5):
+        await clinic_echoes.note(
+            redis, str(seed.a.channel.id), SENDER, None, asked + timedelta(seconds=n)
+        )
+
+    sent = await _answer(db_session, seed, FakeLLMProvider(reply=MODEL_REPLY), redis)
+    assert [text for _, _, text in sent] == [MODEL_REPLY]
+
+
+async def test_a_picture_from_the_clinic_beyond_its_own_cards_holds_the_reply(
+    db_session: AsyncSession, seed: Seed, as_tenant: AsTenant
+) -> None:
+    asked = datetime.now(UTC) + timedelta(minutes=1)  # after the seeded messages
+    with as_tenant(seed.tenant_a.id):
+        await _message(
+            db_session,
+            seed,
+            MessageSender.BOT,
+            "Narxi 4 500 000 so'm.\n\n📎 Varikosele operatsiyasi: narx va paket",
+            asked - timedelta(seconds=30),
+        )
+        await _message(db_session, seed, MessageSender.PATIENT, "Davosi bormi?", asked)
+    redis = FakeRedis()
+    for n in (2, 9):  # its own card, and a picture somebody sent from the app
+        await clinic_echoes.note(
+            redis, str(seed.a.channel.id), SENDER, None, asked + timedelta(seconds=n)
+        )
+
+    assert await _answer(db_session, seed, FakeLLMProvider(reply=MODEL_REPLY), redis) == []

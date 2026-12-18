@@ -16,7 +16,8 @@ left:
                       operation called harmless,
                       his private life no illness, "does it harm?" answered,
                       no payment nag, a minor's parent, the Cyrillic tidied,
-                      the right address in its own bubble;
+                      the right address in its own bubble, no line of
+                      the last reply said again to a bare answer;
 5. the prices         a sum no service names is corrected once, then cut;
 6. cards and payment  a price's card, an operation's card only with a
                       price, a whole phone number for a lead, the card
@@ -40,6 +41,7 @@ from typing import Any
 
 from app.rag.llm import ChatMessage, LLMProvider
 from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
+from app.services.agent import size_or_implant
 from app.services.agent.address import (
     address_note,
     address_when_asked,
@@ -92,9 +94,8 @@ from app.services.agent.safety import (
     emergency_lines,
     is_emergency,
 )
+from app.services.agent.said_again import not_said_again
 from app.services.agent.steps import (
-    STEP_ASKED,
-    STEP_QUESTION,
     answered_steps,
     cut_what_is_wrong,
     echoes_patient,
@@ -103,7 +104,9 @@ from app.services.agent.steps import (
     only_repeats,
     repeats_last_reply,
     skipped_steps,
+    step_asked,
     step_problems,
+    step_question,
     this_patient,
 )
 from app.services.agent.wishes import (
@@ -227,6 +230,7 @@ def _turn(
     system += wish_notes(turns, user_message, now_local, slots, booked)
     system += contact_note(turns, user_message) + private_note(turns, user_message)
     intake, second = this_patient(turns, user_message)
+    system += size_or_implant.note(intake, user_message, second)
     return Turn(
         profile=profile,
         user_message=user_message,
@@ -331,7 +335,7 @@ async def _steps(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer:
             + "; asked twice without an answer, not to be asked again: "
             + (", ".join(sorted(skipped_steps(turn.intake, turn.user_message))) or "none")
             + "). Answer the patient's new message, then: "
-            + _ask_now(step, turn.second),
+            + _ask_now(step, turn),
             turn.conversation,
         )
     )
@@ -344,16 +348,15 @@ async def _steps(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer:
         # Twice no next step: the doctor's own question for it (2026-12-09,
         # T1: "Tushunarli, dorilar ichgansiz." and nothing more). Not about
         # somebody else: these words ask the patient.
-        wording = STEP_QUESTION.get(turn.script or "uz-latn", STEP_QUESTION["uz-latn"])
-        answer.messages.append(wording[step])
+        answer.messages.append(step_question(step, turn.script, turn.intake, turn.user_message))
     return answer
 
 
-def _ask_now(step: str | None, second: bool) -> str:
+def _ask_now(step: str | None, turn: Turn) -> str:
     """What the retry of a reply with no next step is told to ask."""
     if step:
-        return f"The next step is {STEP_ASKED[step]}: ask that."
-    if second:
+        return f"The next step is {step_asked(step, turn.intake, turn.user_message)}: ask that."
+    if turn.second:
         return (
             "The patient now asks for somebody else to be seen too: ask about that person,"
             " in the third person, the next thing not told yet (their age, their name,"
@@ -450,6 +453,8 @@ def _text(answer: Answer, turn: Turn) -> None:
     ]
     right_address(answer, turn.profile, turn.script, turn.address)
     said_once(answer)
+    if not turn.emergency:
+        not_said_again(answer, turn.own, turn.user_message, turn.asked_again)
 
 
 async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -> Answer | None:

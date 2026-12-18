@@ -195,7 +195,17 @@ async def _held_back(
                 .scalars()
                 .all()
             )
-            if any(not any(handoff.one_of_ours(t, o) for o in ours) for t in sent):
+            # A price card goes out as a picture and echoes back with no
+            # words. Live, 2026-12-17 18:00: the patient asked the address
+            # while the two prosthesis cards were going out, the cards'
+            # echoes were taken for a person, and the address was never sent.
+            # As many wordless echoes as the assistant sent pictures are its own.
+            pictures = sum(o.count(promo_images.sent_line("")) for o in ours)
+            wordless = [t for t in sent if not (t or "").strip()]
+            worded = [t for t in sent if (t or "").strip()]
+            if len(wordless) > pictures or any(
+                not any(handoff.one_of_ours(t, o) for o in ours) for t in worded
+            ):
                 return "reply_dropped_clinic_took_over"
     if may_wait and any(
         sender == MessageSender.PATIENT

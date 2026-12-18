@@ -42,11 +42,11 @@ async def test_a_sum_in_words_is_corrected_too() -> None:
 
 async def test_a_sum_still_wrong_after_the_correction_is_not_sent() -> None:
     model = Scripted(
-        {"messages": ["Narxi 25 000 000 so'm.", "Qachondan beri bor?"]},
-        {"messages": ["Narxi 26 000 000 so'm.", "Qachondan beri bor?"]},
+        {"messages": ["Narxi 25 000 000 so'm.", "Yoshingiz nechada?"]},
+        {"messages": ["Narxi 26 000 000 so'm.", "Yoshingiz nechada?"]},
     )
     answer = await answer_to(model, "protez narxi")
-    assert answer is not None and answer.messages == ["Qachondan beri bor?"]
+    assert answer is not None and answer.messages == ["Yoshingiz nechada?"]
 
 
 async def test_a_card_already_sent_or_unknown_is_dropped() -> None:

@@ -125,7 +125,11 @@ def correct_old_address(
 # 2026-12-17). "Manzilim ..." is the patient's own.
 ASKS_ADDRESS = re.compile(
     r"(?i)\b(?:manzil(?!im)|adres(?!im)|lokats|lokasi|joylashgan|qayerdasiz|qatdasiz)\w*"
+    r"|\bma\s?zil\w*"
     r"|\b(?:klinika\w*|shifoxona\w*)\s+qa(?:ye|e)r|\bqa(?:ye|e)rga\s+(?:kel|bor)"
+    # "Qayerda qoyasiz" -- where the operation is done (live, 2026-12-17).
+    r"|\bqa(?:ye|e)rda\s+(?:qo\W?y|qil|bo\W?la|joylash|operats|qabul)"
+    r"|\b[қк]аерда\s+(?:[қк][ўу]й|[қк]ил|б[ўу]ла|жойлаш|операц|[қк]абул)"
     r"|^\W*qa(?:ye|e)rga\W*$"
     r"|\b(?:манзил(?!им)|адрес(?!им)|локац|жойлашган|[қк]аердасиз)\w*"
     r"|\bклиника\w*\s+[қк]аер|\b[қк]аерга\s+(?:кел|бор)|^\W*[қк]аерга\W*$"
