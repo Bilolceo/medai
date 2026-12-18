@@ -8,7 +8,7 @@ bo'ldi"."""
 import re
 from collections.abc import Sequence
 
-from app.services import price_guard
+from app.services import price_guard, promo_images
 from app.services.agent.model import Answer
 from app.services.agent.patterns import A_TIME, CARD_NUMBER
 from app.services.agent.payment import card_prices
@@ -85,7 +85,9 @@ def close_after_price(
 
 
 # "Ikki tomonlama operatsiya nechchi pul bo'ladi" got the one price again (live,
-# 2026-12-17): the doctor gave none for both sides, and the patient is told so.
+# 2026-12-17). The doctor's price for both sides where he gave one (varicocele,
+# 7 000 000 so'm -- the owner, 2026-12-18); any other operation: the doctor
+# says it at the examination.
 _BOTH_SIDES = re.compile(
     r"(?i)\b(?:ikki|ikkala|2)\s*(?:ta\s+)?(?:tomon|taraf)|\b(?:икки|иккала|2)\s*(?:та\s+)?(?:томон|тараф)"
     r"|двусторон|двухсторон|с (?:двух|обеих) сторон"
@@ -100,6 +102,42 @@ _BOTH_SIDES_PRICE = {
     "uz-cyrl": "Икки томонлама бўлса, нархини доктор кўрикда аниқ айтади.",
     "ru": "Если с двух сторон, цену врач точно скажет на осмотре.",
 }
+BOTH_SIDES_OF = {
+    "op:varikosele": {
+        "uz-latn": "Ikki tomonlama varikosele operatsiyasi 7 000 000 so'm.",
+        "uz-cyrl": "Икки томонлама варикоцеле операцияси 7 000 000 сўм.",
+        "ru": "Операция варикоцеле с двух сторон — 7 000 000 сум.",
+    },
+}
+_BOTH_SIDES_SUMS = {
+    op: {v for line in lines.values() for _, v in price_guard.amounts(line)}
+    for op, lines in BOTH_SIDES_OF.items()
+}
+
+
+def lone_both_sides_sums(answer: Answer) -> list[str]:
+    """A price for both sides said outside a sentence about both sides: the
+    sum is the doctor's only there ("Narkoz kerak bo'lsa, jami 7 000 000
+    so'm" is the hydrocele and the anaesthesia added up)."""
+    every = set().union(*_BOTH_SIDES_SUMS.values())
+    return [
+        written
+        for m in answer.messages
+        for x in re.split(r"(?<=[.!?])\s+", m)
+        if not _BOTH_SIDES.search(x)
+        for written, value in price_guard.amounts(x)
+        if value in every
+    ]
+
+
+def _operation(texts: Sequence[str]) -> str | None:
+    """The operation the conversation is about: the first text naming one
+    alone (a list of them names none)."""
+    for text in texts:
+        named = [t for t, (p, _) in promo_images.OPERATIONS.items() if p.search(text)]
+        if len(named) == 1:
+            return named[0]
+    return None
 
 
 def _without_both_sides(sentence: str) -> str:
@@ -108,25 +146,41 @@ def _without_both_sides(sentence: str) -> str:
 
 
 def both_sides_price(
-    answer: Answer, user_message: str, script: str | None, price_asked: bool
+    answer: Answer,
+    user_message: str,
+    script: str | None,
+    price_asked: bool,
+    earlier: Sequence[str] = (),
 ) -> None:
+    """earlier: the conversation's last texts, the latest first."""
     if not price_asked or not _BOTH_SIDES.search(user_message):
         return
-    # "2 томонлама 4 500 000 сўм": the one price given as the price of both.
+    op = _operation([user_message, *answer.messages, *answer.cards, *earlier])
+    ours = _BOTH_SIDES_SUMS.get(op or "", set())
+    others = set().union(*_BOTH_SIDES_SUMS.values()) - ours
+
+    def fixed(sentence: str) -> str:
+        sums = {v for _, v in price_guard.amounts(sentence)}
+        if sums & others:
+            return ""  # another operation's price for both sides
+        if sums and not sums & ours:
+            # "2 томонлама 4 500 000 сўм": the one price given as the price of both.
+            return _without_both_sides(sentence)
+        return sentence
+
     answer.messages = [
         (
-            " ".join(
-                _without_both_sides(x) if price_guard.amounts(x) else x
-                for x in re.split(r"(?<=[.!?])\s+", m)
-            )
+            " ".join(y for y in (fixed(x) for x in re.split(r"(?<=[.!?])\s+", m)) if y)
             if price_guard.amounts(m)
             else m
         )
         for m in answer.messages
     ]
+    answer.messages = [m for m in answer.messages if m]
     if any(_BOTH_SIDES.search(m) for m in answer.messages):
         return
-    line = _BOTH_SIDES_PRICE.get(script or "uz-latn", _BOTH_SIDES_PRICE["uz-latn"])
+    lines = BOTH_SIDES_OF.get(op or "", _BOTH_SIDES_PRICE)
+    line = lines.get(script or "uz-latn", lines["uz-latn"])
     at = next((i for i, m in enumerate(answer.messages) if price_guard.amounts(m)), None)
     if at is None:
         answer.messages.insert(0, line)

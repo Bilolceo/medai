@@ -49,7 +49,11 @@ from app.services.agent.address import (
     right_address,
     without_old_address,
 )
-from app.services.agent.after_price import both_sides_price, close_after_price
+from app.services.agent.after_price import (
+    both_sides_price,
+    close_after_price,
+    lone_both_sides_sums,
+)
 from app.services.agent.booking import (
     minor_with_parent,
     not_booked_yet,
@@ -463,7 +467,7 @@ async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -
     then the bubbles still carrying it are not sent."""
     rules, services = load_profile(turn.profile)
     allowed = [rules, services]
-    wrong = price_problems(answer, allowed)
+    wrong = _price_problems(answer, allowed)
     if not wrong:
         return answer
     logger.warning("agent_price_corrected", extra={"sums": wrong})
@@ -478,14 +482,18 @@ async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -
             ],
         )
     )
-    if retry is not None and not price_problems(retry, allowed):
+    if retry is not None and not _price_problems(retry, allowed):
         _text(retry, turn)
         if retry.messages:
             return retry
     answer.messages = [
-        m for m in answer.messages if not price_problems(Answer(messages=[m]), allowed)
+        m for m in answer.messages if not _price_problems(Answer(messages=[m]), allowed)
     ]
     return answer if answer.messages else None
+
+
+def _price_problems(answer: Answer, allowed: list[str]) -> list[str]:
+    return price_problems(answer, allowed) + lone_both_sides_sums(answer)
 
 
 def _safety(answer: Answer, turn: Turn) -> None:
@@ -548,7 +556,9 @@ def _cards_and_payment(answer: Answer, turn: Turn) -> None:
     answer.cards = fresh[:2]
     asked = price_guard.asks_price(turn.user_message, patient[-1:])
     close_after_price(answer, turn.profile, turn.own, turn.script, asked)
-    both_sides_price(answer, turn.user_message, turn.script, asked)
+    both_sides_price(
+        answer, turn.user_message, turn.script, asked, [*turn.own[-1:], *reversed(patient[-3:])]
+    )
 
 
 def render(

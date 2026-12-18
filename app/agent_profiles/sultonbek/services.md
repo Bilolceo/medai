@@ -51,6 +51,8 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   протез сгибают рукой в нужное положение, трёхкомпонентный работает с помпой. Какой вам подходит, врач скажет
   на осмотре.") — nothing more about how they are built; the prices are not said again unless asked.
 - **op:varikosele — Varicocele, Marmar method: 4 500 000 so'm**, everything included (tests, operation, dressings).
+  **Both sides (ikki tomonlama): 7 000 000 so'm** (the doctor, 2026-12-18) — only when both sides are asked;
+  nothing else is known about it (what it includes: the doctor says at the examination).
   Enlarged testicular veins; the veins are tied under a microscope; whether it is needed is decided at the examination.
   After it (the doctor, 2026-12-08, "umumiy holatda"): about 30 minutes; local anaesthesia ("mahalliy
   og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour

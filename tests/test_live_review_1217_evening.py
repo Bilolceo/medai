@@ -4,6 +4,7 @@ import pytest
 
 from app.services.agent.address import ASKS_ADDRESS
 from app.services.agent.contact import given_number, left_contact
+from app.services.agent.model import load_profile
 from app.services.agent.private_life import told_privately
 from app.services.agent.promises import ASKS_HARM
 from app.services.agent.wishes import PAYS_ON_ARRIVAL, day_asked
@@ -120,16 +121,19 @@ def test_a_number_given_early_is_known_later() -> None:
         (
             "ikki tomonlama operatsiyaa nechchi pul boʻladi",
             "uz-latn",
-            "Ikki tomonlama bo'lsa, narxini doktor ko'rikda aniq aytadi.",
+            "Ikki tomonlama varikosele operatsiyasi 7 000 000 so'm.",
         ),
         (
             "2 томонлама варикоцеле нархи канча",
             "uz-cyrl",
-            "Икки томонлама бўлса, нархини доктор кўрикда аниқ айтади.",
+            "Икки томонлама варикоцеле операцияси 7 000 000 сўм.",
         ),
     ],
 )
-async def test_both_sides_has_no_price_of_its_own(wrote: str, script: str, line: str) -> None:
+async def test_both_sides_of_a_varicocele_has_the_doctors_price(
+    wrote: str, script: str, line: str
+) -> None:
+    """The doctor, 2026-12-18: varicocele on both sides is 7 000 000 so'm."""
     price = {"uz-latn": "Varikosele operatsiyasi 4 500 000 so'm."}.get(
         script, "Варикоцеле операцияси 4 500 000 сўм."
     )
@@ -143,8 +147,52 @@ async def test_the_one_price_is_not_called_the_price_of_both() -> None:
     assert answer is not None
     assert answer.messages == [
         "Varikosele operatsiyasi 4 500 000 so'm."
-        " Ikki tomonlama bo'lsa, narxini doktor ko'rikda aniq aytadi."
+        " Ikki tomonlama varikosele operatsiyasi 7 000 000 so'm."
     ]
+
+
+async def test_the_price_of_both_sides_said_right_is_left_alone() -> None:
+    said = ["Ikki tomonlama varikosele operatsiyasi 7 000 000 so'm."]
+    answer = await answer_to(Scripted({"messages": said}), "ikki tomonlama varikosele narxi")
+    assert answer is not None and answer.messages == said
+
+
+async def test_both_sides_known_from_the_last_reply() -> None:
+    history = [
+        {"role": "user", "content": "Varikasele operatsiyasi narxi ?"},
+        {"role": "assistant", "content": "Varikosele operatsiyasi 4 500 000 so'm."},
+    ]
+    model = Scripted({"messages": ["Yoshingiz nechada?"]})
+    answer = await answer_to(model, "ikki tomonlamasi qancha", history)
+    assert answer is not None
+    assert answer.messages == [
+        "Ikki tomonlama varikosele operatsiyasi 7 000 000 so'm.",
+        "Yoshingiz nechada?",
+    ]
+
+
+async def test_other_operations_on_both_sides_have_no_price() -> None:
+    said = ["Gidrotsele operatsiyasi 5 000 000 so'm."]
+    answer = await answer_to(Scripted({"messages": said}), "ikki tomonlama gidrotsele narxi")
+    assert answer is not None
+    assert answer.messages == [
+        f"{said[0]} Ikki tomonlama bo'lsa, narxini doktor ko'rikda aniq aytadi."
+    ]
+
+
+async def test_the_varicocele_price_of_both_is_not_another_operations() -> None:
+    said = ["Ikki tomonlama gidrotsele operatsiyasi 7 000 000 so'm.", "Yoshingiz nechada?"]
+    answer = await answer_to(Scripted({"messages": said}), "ikki tomonlama gidrotsele narxi")
+    assert answer is not None
+    assert not any("7 000 000" in m for m in answer.messages)
+    assert "Ikki tomonlama bo'lsa, narxini doktor ko'rikda aniq aytadi." in " ".join(
+        answer.messages
+    )
+
+
+def test_the_price_of_both_is_the_services_own() -> None:
+    _, services = load_profile("sultonbek")
+    assert "Both sides (ikki tomonlama): 7 000 000 so'm" in services
 
 
 async def test_one_side_is_left_alone() -> None:
