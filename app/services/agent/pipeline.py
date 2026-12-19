@@ -41,7 +41,7 @@ from typing import Any
 
 from app.rag.llm import ChatMessage, LLMProvider
 from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
-from app.services.agent import size_or_implant
+from app.services.agent import size_or_implant, weight_gain
 from app.services.agent.address import (
     address_note,
     address_when_asked,
@@ -235,6 +235,7 @@ def _turn(
     system += contact_note(turns, user_message) + private_note(turns, user_message)
     intake, second = this_patient(turns, user_message)
     system += size_or_implant.note(intake, user_message, second)
+    system += weight_gain.note(turns, user_message, script)
     return Turn(
         profile=profile,
         user_message=user_message,
@@ -428,6 +429,7 @@ def _text(answer: Answer, turn: Turn) -> None:
     no_call_now(answer)
     no_harmless(answer, turn.script)
     not_an_illness(answer, turn.history, turn.user_message, turn.script)
+    weight_gain.keep_to_it(answer, turn.history, turn.user_message, turn.script)
     answers_harm(answer, turn.own, turn.user_message, turn.script)
     no_refused_number(answer, turn.script)
     drop_payment_nag(answer, turn.own, turn.user_message)
@@ -447,9 +449,14 @@ def _text(answer: Answer, turn: Turn) -> None:
             )
             for m in answer.messages
         ]
-    # "<Name>, qayerdansiz?": the rules' placeholder copied, not filled.
+    # "<Name>, qayerdansiz?": the rules' placeholder copied, not filled --
+    # or filled and its brackets kept ("<Abdullox>, qayerdansiz?").
     answer.messages = [
-        re.sub(r"(^|[.!?]\s+)<(?:Name|Ism)>,?\s*(\w)", lambda g: g[1] + g[2].upper(), m)
+        re.sub(
+            r"<([A-ZА-ЯЁЎҚҒҲ][\w'‘ʻ’`-]*)>",
+            lambda g: "" if g[1] in ("Name", "Ism") else g[1],
+            re.sub(r"(^|[.!?]\s+)<(?:Name|Ism)>,?\s*(\w)", lambda g: g[1] + g[2].upper(), m),
+        )
         for m in answer.messages
     ]
     answer.messages = [

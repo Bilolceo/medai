@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from app.rag.llm import ChatMessage
 from app.services import price_guard, promo_images
-from app.services.agent import size_or_implant
+from app.services.agent import size_or_implant, weight_gain
 from app.services.agent.model import Answer
 from app.services.agent.patterns import (
     A_TIME,
@@ -158,7 +158,11 @@ def told_unasked(history: Sequence[ChatMessage] | None, user_message: str) -> se
 
 def not_for_them(history: Sequence[ChatMessage] | None, user_message: str) -> set[str]:
     """The steps that do not fit what the patient asks about: no "qachondan
-    beri" to a size or implant question (the owner, 2026-12-18)."""
+    beri" to a size or implant question (the owner, 2026-12-18), and none of
+    the anamnesis to somebody who wants to put on weight (the clinic's
+    administrator, 2026-12-18)."""
+    if weight_gain.in_conversation(history, user_message):
+        return {"age", "since", "treated"}
     return {"since"} if size_or_implant.topic(history, user_message) else set()
 
 
@@ -338,6 +342,13 @@ def _too_early(
     return [k for k in need if not answer.known.get(k)]
 
 
+# "Tushunarli." in front of a long line sent before is the same line (live,
+# 2026-12-18: the clinic-or-online offer sent twice, the second time behind it).
+_ACKNOWLEDGED = re.compile(
+    r"(?i)^\s*(?:tushunarli|тушунарли|понятно|yaxshi|яхши|хорошо|xo.p|хўп)\s*[.,!]\s*"
+)
+
+
 def _said_before(answer: "Answer", own: Sequence[str]) -> list[str]:
     """Bubbles of the answer the bot already sent word for word earlier in
     the conversation (2026-11-25: the testosterone line three times running)."""
@@ -347,7 +358,11 @@ def _said_before(answer: "Answer", own: Sequence[str]) -> list[str]:
         for b in re.split(r"\n\s*\n|\s*\|\|\|\s*", promo_images.MARKER.sub("", turn))
         if len(b.strip()) > 25 and "📎" not in b and not CARD_NUMBER.search(b)
     ]
-    return [m for m in answer.messages if any(same_words(m, b) for b in earlier)]
+    return [
+        m
+        for m in answer.messages
+        if any(same_words(m, b) or same_words(_ACKNOWLEDGED.sub("", m), b) for b in earlier)
+    ]
 
 
 def _stalls(answer: "Answer") -> bool:
@@ -408,7 +423,13 @@ def step_problems(
         for k in not_for_them(history, user_message)
         if INTAKE[k].search(" ".join(answer.messages))
     ]
-    if unfit:
+    if unfit and weight_gain.in_conversation(history, user_message):
+        found["not_for_them"] = (
+            "It asks the anamnesis of an illness (" + ", ".join(unfit) + "), but the patient"
+            " wants to put on weight or muscle -- that is not an illness. Do not ask it; the next"
+            " step is their name, then where they are from."
+        )
+    elif unfit:
         found["not_for_them"] = (
             'It asks how long it has been ("qachondan beri"), but the patient asks about the'
             " size or an implant -- there is no condition to time. Do not ask it; the next step is "

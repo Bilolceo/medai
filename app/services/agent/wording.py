@@ -43,6 +43,10 @@ def tidy_cyrillic(text: str) -> str:
     "-tsiya" letter by letter ("консультатсия", "консултация") and letters
     from other Cyrillic alphabets ("Кундүзги")."""
     text = text.translate(_NOT_UZBEK_CYRILLIC)
+    # The Latin "o'" and "g'" kept in Cyrillic: "о'злари", "бо'лади".
+    text = re.sub(r"(?<=[а-яёўқғҳ])о['‘ʻ’`]|\bо['‘ʻ’`](?=[а-яёўқғҳ])", "ў", text)
+    text = re.sub(r"\bО['‘ʻ’`](?=[а-яёўқғҳ])", "Ў", text)
+    text = re.sub(r"(?<=[а-яёўқғҳ])г['‘ʻ’`]|\bг['‘ʻ’`](?=[а-яёўқғҳ])", "ғ", text)
     text = _MIXED_WORD.sub(lambda m: to_cyrillic(m.group(0)), text)
     text = re.sub(r"(?<=[а-яўқғҳ])тсия", "ция", text)
     text = re.sub(r"(?i)\b(конс)ултац", r"\1ультац", text)
@@ -65,9 +69,20 @@ _LATIN_SLIP = re.compile(
 )
 
 
+# A capitalised Latin word opening a sentence that goes on in Cyrillic:
+# "Videodagi қайси масала бўйича ёзяпсиз?" (live, 2026-12-19). Not the
+# services patients know by their Latin names.
+_LATIN_OPENING = re.compile(
+    r"(?:^|(?<=[.!?]\s))(?!(?:Telegram|WhatsApp|Instagram|Direct|Zoom|Google|YouTube|City)\b)"
+    r"[A-Z][a-z'‘ʻ’`]{2,}(?=[,]?\s+[а-яёўқғҳА-ЯЁЎҚҒҲ])",
+    re.MULTILINE,
+)
+
+
 def latin_slips_to_cyrillic(text: str) -> str:
     if not re.search(r"[а-яёўқғҳ]{3}", text, re.IGNORECASE):
         return text  # a bubble wholly in Latin is the alphabet guard's business
+    text = _LATIN_OPENING.sub(lambda m: to_cyrillic(m.group(0)), text)
     return _LATIN_SLIP.sub(lambda m: to_cyrillic(m.group(0)), text)
 
 
