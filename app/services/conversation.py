@@ -285,6 +285,7 @@ async def context_for_reply(
     conversation_id: uuid.UUID,
     *,
     limit: int = DEFAULT_HISTORY_LIMIT,
+    answering: str = "",
 ) -> list[ChatMessage]:
     """The conversation's earlier turns, excluding the messages about to be
     answered.
@@ -300,7 +301,39 @@ async def context_for_reply(
     turns = await recent_history(session, conversation_id, limit=limit)
     while turns and turns[-1]["role"] == "user":
         turns.pop()
-    return turns
+    return without_crossed(turns, answering)
+
+
+def without_crossed(turns: list[ChatMessage], answering: str) -> list[ChatMessage]:
+    """The batch's own messages that crossed the last reply in flight taken
+    out from before it.
+
+    "Олчам бойча", "Хозирги узинлги 15" (a second before the reply went
+    out), "Исмингиз нима…?": the history read the second message before the
+    question, and the batch gave it once more after -- the patient seemed to
+    have ignored the question, and it was asked again (live, 2026-12-19). The
+    patient turns just before the clinic's last word that are part of the
+    batch being answered belong after it, where the batch already is."""
+    batch = {line.strip() for line in answering.splitlines() if line.strip()}
+    if not batch:
+        return turns
+    end = len(turns)
+    while end and turns[end - 1]["role"] == "assistant":
+        end -= 1
+    if end == len(turns):
+        return turns
+    start = end
+    while start and turns[start - 1]["role"] == "user":
+        start -= 1
+
+    def in_batch(content: str) -> bool:
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        return bool(lines) and all(line in batch for line in lines)
+
+    kept = [t for t in turns[start:end] if not in_batch(str(t["content"]))]
+    if len(kept) == end - start:
+        return turns
+    return [*turns[:start], *kept, *turns[end:]]
 
 
 UNANSWERED_WINDOW = timedelta(minutes=15)

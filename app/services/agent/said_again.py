@@ -81,11 +81,24 @@ def _keep(sentence: str) -> bool:
     )
 
 
-def _repeats(sentence: str, earlier: Sequence[set[str]]) -> bool:
+def _repeats(sentence: str, earlier: Sequence[set[str]], crossed: bool = False) -> bool:
     words = _words(sentence)
-    if len(words) < _MIN_WORDS or _keep(sentence):
+    if len(words) < _MIN_WORDS and not (crossed and sentence.rstrip().endswith("?")):
+        return False
+    if _keep(sentence) and not (crossed and _only_asks(sentence)):
         return False
     return any(len(words & e) >= _SAME * len(words) for e in earlier)
+
+
+def _only_asks(sentence: str) -> bool:
+    """A plain question: no time, price, card, number or link to keep."""
+    return sentence.rstrip().endswith("?") and not (
+        A_TIME.search(sentence)
+        or CARD_NUMBER.search(sentence)
+        or price_guard.amounts(sentence)
+        or _CLOCK.search(sentence)
+        or "http" in sentence
+    )
 
 
 def _next_step(answer: Answer, messages: Sequence[str]) -> bool:
@@ -100,9 +113,18 @@ def _next_step(answer: Answer, messages: Sequence[str]) -> bool:
 
 
 def not_said_again(
-    answer: Answer, own: Sequence[str], user_message: str, asked_again: bool = False
+    answer: Answer,
+    own: Sequence[str],
+    user_message: str,
+    asked_again: bool = False,
+    crossed: bool = False,
 ) -> None:
-    if not own or asked_again or _ASKS.search(user_message) or _NUMBER.search(user_message):
+    """`crossed`: the patient wrote before the last reply reached them, so
+    its question still stands unread -- asked again, it is cut too
+    (moment.CROSSED; live, 2026-12-19: "Исмингиз нима…?" twice in 18 s)."""
+    if not own or asked_again:
+        return
+    if not crossed and (_ASKS.search(user_message) or _NUMBER.search(user_message)):
         return
     earlier = [_words(s) for s in _sentences(own[-1])]
     if not earlier:
@@ -116,7 +138,7 @@ def not_said_again(
                 " ".join(
                     s
                     for i, s in enumerate(parts)
-                    if not _repeats(s, earlier)
+                    if not _repeats(s, earlier, crossed)
                     or (i + 1 < len(parts) and _LEANS.match(parts[i + 1]))
                 )
             )
@@ -127,5 +149,5 @@ def not_said_again(
         " ".join(m.split()) for m in answer.messages
     ]:
         return
-    if _next_step(answer, kept):
+    if crossed or _next_step(answer, kept):
         answer.messages = kept

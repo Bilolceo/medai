@@ -37,6 +37,12 @@ _NOT_UZBEK_CYRILLIC = str.maketrans(
 )
 
 
+def _latin_syllable(found: re.Match[str]) -> str:
+    """ "yo'" -> "йў": the "o'"/"g'" is a letter here, not a separator."""
+    letter = {"o": "ў", "O": "Ў", "g": "ғ", "G": "Ғ"}[found.group(2)]
+    return (to_cyrillic(found.group(1)) if found.group(1) else "") + letter
+
+
 def tidy_cyrillic(text: str) -> str:
     """Mixed-alphabet words made Cyrillic, and the model's habitual slips:
     the introduction ("администраторииман", "администратори ман"),
@@ -47,6 +53,9 @@ def tidy_cyrillic(text: str) -> str:
     text = re.sub(r"(?<=[а-яёўқғҳ])о['‘ʻ’`]|\bо['‘ʻ’`](?=[а-яёўқғҳ])", "ў", text)
     text = re.sub(r"\bО['‘ʻ’`](?=[а-яёўқғҳ])", "Ў", text)
     text = re.sub(r"(?<=[а-яёўқғҳ])г['‘ʻ’`]|\bг['‘ʻ’`](?=[а-яёўқғҳ])", "ғ", text)
+    # A Latin syllable with its apostrophe run into Cyrillic: "бор-yo'қлигини"
+    # (live, 2026-12-20) -- the apostrophe hides it from _MIXED_WORD.
+    text = re.sub(r"\b([a-zA-Z]*)([oOgG])['‘ʻ’`](?=[а-яёўқғҳ])", _latin_syllable, text)
     text = _MIXED_WORD.sub(lambda m: to_cyrillic(m.group(0)), text)
     text = re.sub(r"(?<=[а-яўқғҳ])тсия", "ция", text)
     text = re.sub(r"(?i)\b(конс)ултац", r"\1ультац", text)
@@ -54,6 +63,17 @@ def tidy_cyrillic(text: str) -> str:
     text = re.sub(r"(?i)\b(и)мпилант", r"\1мплант", text)
     text = re.sub(r"(?i)\b(қаерда)ндсиз\b", r"\1нсиз", text)
     text = re.sub(r"(?i)(гидро|варико)т[сц](?=ел)", r"\1ц", text)
+    # Live 2026-12-19/20: "Ва алейкум ассалом", "АҚШ долари", "юбурсангиз",
+    # the patient's "Олчам" echoed back.
+    text = re.sub(r"\b([Аа])лейкум\b", r"\1лайкум", text)
+    text = re.sub(r"\b([Aa])leykum\b", r"\1laykum", text)
+    text = re.sub(r"\b(АҚШ|АКШ) долари\b", r"\1 доллари", text)
+    text = re.sub(r"\b([Юю])бурсангиз", r"\1борсангиз", text)
+    text = re.sub(r"\bО(?=лчам)", "Ў", text)
+    text = re.sub(r"\bо(?=лчам)", "ў", text)
+    # Live 2026-12-20: "Масквада филиалимиз", "Кундизги консультация".
+    text = re.sub(r"\b([Мм])асква", r"\1осква", text)
+    text = re.sub(r"\b([Кк])ундизги", r"\1ундузги", text)
     return re.sub(r"администратор+(?:и+\s*|\s+)?ман\b", "администраториман", text)
 
 
@@ -136,7 +156,12 @@ _INTRO_IN_RULES = {
 
 _INTRODUCED = re.compile(r"(?i)administratoriman|администраториман|я администратор")
 
-_GREETS = re.compile(r"(?i)\b(?:assalom|salom|ассалом|салом|здравств|привет)")
+# However it is spelt: "Ассалам алейкум", "Asalom aleykum", "Ассалоому"
+# got "Ассалому алайкум" back instead of the answer to a greeting (live,
+# 2026-12-18..20, five chats). Not "salomatlik" (health).
+_GREETS = re.compile(
+    r"(?i)\b(?:a?s{1,2}[oa]?l[oa]{1,2}m(?!at)|а?с{1,2}[оа]?л[оа]{1,2}м(?!ат)|slm\b|слм\b|здравств|привет)"
+)
 
 _GREETING = {
     "uz-latn": ("Va alaykum assalom.", "Assalomu alaykum."),

@@ -66,6 +66,7 @@ from app.services.agent.contact import (
     contact_note,
     keep_contact,
     left_contact,
+    no_number_thanked,
     no_refused_number,
     number_when_asked,
 )
@@ -78,7 +79,15 @@ from app.services.agent.model import (
     sent_cards,
     system_prompt,
 )
-from app.services.agent.moment import has_visit
+from app.services.agent.moment import CROSSED, has_visit
+from app.services.agent.offered_times import (
+    CORRECT_TIME,
+    drop_wrong_times,
+    far_not_soon,
+    free_for,
+    no_false_tomorrow,
+    wrong_times,
+)
 from app.services.agent.patterns import same_words
 from app.services.agent.payment import (
     CORRECT_PRICE,
@@ -154,6 +163,7 @@ class Turn:
     conversation: list[ChatMessage]
     # The patient sent the very same message again.
     asked_again: bool
+    crossed: bool
     emergency: bool
     # The turns the step guards read, and whether they are about somebody
     # else the patient brought in (steps.this_patient).
@@ -200,6 +210,9 @@ async def decide(
     if not answer.messages:
         return None
     priced = await _prices(provider, turn, answer, raw)
+    if priced is None:
+        return None
+    priced = await _times(provider, turn, priced, raw)
     if priced is None:
         return None
     _cards_and_payment(priced, turn)
@@ -252,6 +265,7 @@ def _turn(
             ChatMessage(role="user", content=user_message),
         ],
         asked_again=bool(patient_before) and same_words(patient_before[-1], user_message),
+        crossed=CROSSED in about,
         emergency=is_emergency(user_message),
         intake=intake,
         second=second,
@@ -414,6 +428,15 @@ def _text(answer: Answer, turn: Turn) -> None:
     """4. The text as it is sent, in this order -- each reads what the one
     before it left."""
     keep_contact(answer, turn.contact, turn.user_message, turn.script)
+    no_number_thanked(answer, turn.history, turn.user_message, turn.script)
+    no_false_tomorrow(answer, turn.now)
+    far_not_soon(
+        answer,
+        turn.own,
+        [*(str(t["content"]) for t in turn.history if t.get("role") == "user"), turn.user_message],
+        turn.now,
+        turn.script,
+    )
     first = not turn.own
     if first:
         with_introduction(answer, turn.profile, turn.user_message, turn.script)
@@ -466,7 +489,7 @@ def _text(answer: Answer, turn: Turn) -> None:
     right_address(answer, turn.profile, turn.script, turn.address)
     said_once(answer)
     if not turn.emergency:
-        not_said_again(answer, turn.own, turn.user_message, turn.asked_again)
+        not_said_again(answer, turn.own, turn.user_message, turn.asked_again, turn.crossed)
         number_when_asked(answer, turn.user_message, turn.profile, turn.script)
 
 
@@ -498,6 +521,43 @@ async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -
     answer.messages = [
         m for m in answer.messages if not _price_problems(Answer(messages=[m]), allowed)
     ]
+    return answer if answer.messages else None
+
+
+async def _times(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -> Answer | None:
+    """5b. A time offered or booked that the book does not have free: the
+    model is asked once to correct it, then a bubble still offering one is
+    not sent (app.services.agent.offered_times)."""
+    wrong = wrong_times(answer, turn.now, turn.slots, turn.booked)
+    if not wrong:
+        return answer
+    logger.warning("agent_time_corrected", extra={"times": wrong})
+    retry = parse(
+        await ask_model(
+            provider,
+            turn.system,
+            [
+                *turn.conversation,
+                ChatMessage(role="assistant", content=raw),
+                ChatMessage(
+                    role="user",
+                    content=CORRECT_TIME.format(
+                        times=", ".join(wrong), free=free_for(wrong, turn.now, turn.slots)
+                    ),
+                ),
+            ],
+        )
+    )
+    if retry is not None:
+        _text(retry, turn)
+        rules, services = load_profile(turn.profile)
+        if (
+            retry.messages
+            and not wrong_times(retry, turn.now, turn.slots, turn.booked)
+            and not _price_problems(retry, [rules, services])
+        ):
+            return retry
+    drop_wrong_times(answer, turn.now, turn.slots, turn.booked)
     return answer if answer.messages else None
 
 

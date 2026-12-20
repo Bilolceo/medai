@@ -279,7 +279,7 @@ async def process_inbound_message(
             ):
                 return
             message_text = await with_unanswered(session, conversation_uuid, message_text)
-            history = await context_for_reply(session, conversation_uuid)
+            history = await context_for_reply(session, conversation_uuid, answering=message_text)
             conversation = await session.get(Conversation, conversation_uuid)
             channel = await session.get(Channel, uuid.UUID(channel_id))
             # Bound before the branch: the spreadsheet mirror below reads it

@@ -139,6 +139,33 @@ _NOT_WHOLE = {
     "ru": "Похоже, номер неполный. Проверьте, пожалуйста, и напишите его полностью.",
 }
 
+# "0660 шу номер билан богланса боладми" (four digits) got "Раҳмат,
+# рақамингизни олдим. Администраторимиз шу рақамга ёзади." -- a lead nobody
+# could ring (live, 2026-12-19 21:20). Thanked for a number only when one is
+# there to thank for.
+# The real model's own wording of the same slip: "Rahmat, 0660 ni oldim."
+# (2026-12-20 check) -- the digits thanked for instead of the word.
+_GOT_NUMBER = re.compile(
+    r"(?i)(?:(?:raqam|nomer|рақам|ракам|номер)\w*\s+(?:\w+\s+)?|\d[\d\s()+-]{2,}\s*(?:ni|ни)?\s*)"
+    r"(?:oldim|oldik|yozib\s+oldim|yozib\s+qo['‘ʻ’`]?ydim|олдим|олдик|ёзиб\s+олдим|ёзиб\s+қўйдим"
+    r"|получил|записал)"
+)
+
+
+def no_number_thanked(
+    answer: Answer, history: Sequence[ChatMessage] | None, user_message: str, script: str | None
+) -> None:
+    if not any(_GOT_NUMBER.search(m) for m in answer.messages):
+        return
+    if given_number(history, user_message) is not None:
+        return
+    if not re.search(r"\d", user_message):
+        return  # no digits at all: the model's own slip, left to the review
+    answer.lead = None
+    answer.cards = []
+    answer.messages = [_NOT_WHOLE.get(script or "uz-latn", _NOT_WHOLE["uz-latn"])]
+
+
 # "Doktorning shaxsiy raqamini bera olmayman": the rules give the way on
 # instead ("shu yerning o'zida yozib qo'yaman"), never a refusal.
 _REFUSES_NUMBER = re.compile(
