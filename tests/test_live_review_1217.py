@@ -216,7 +216,7 @@ async def test_asked_to_come_tomorrow_a_free_time_is_offered_at_any_step() -> No
     model = Scripted({"messages": [offer], "known": KNOWS_NOTHING})
     answer = await answer_to(model, "Bugun kelib tekshirilsam bo'ladimi?")
     assert answer is not None and answer.messages == [offer]
-    assert "That day has no free time" in model.systems[0]  # the book's first is Monday
+    assert "Nothing is free then" in model.systems[0]  # the book's first is Monday
 
 
 @pytest.mark.parametrize(

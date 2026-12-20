@@ -67,6 +67,7 @@ from app.services.agent.contact import (
     keep_contact,
     left_contact,
     no_refused_number,
+    number_when_asked,
 )
 from app.services.agent.model import (
     SCRIPT_NAMES,
@@ -466,6 +467,7 @@ def _text(answer: Answer, turn: Turn) -> None:
     said_once(answer)
     if not turn.emergency:
         not_said_again(answer, turn.own, turn.user_message, turn.asked_again)
+        number_when_asked(answer, turn.user_message, turn.profile, turn.script)
 
 
 async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -> Answer | None:

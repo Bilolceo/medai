@@ -20,7 +20,7 @@ from app.services.agent.patterns import (
     times_in,
 )
 from app.services.agent.promises import ASKS_HARM
-from app.services.agent.wishes import ASKS_TO_COME, agreed_time, cannot_pay
+from app.services.agent.wishes import agreed_time, cannot_pay, names_a_day
 
 
 def repeats_last_reply(answer: "Answer", own: Sequence[str], asked_again: bool = False) -> bool:
@@ -324,7 +324,7 @@ def _too_early(
     # step (the doctor's side, 2026-12-17).
     said = [str(t["content"]) for t in history or [] if t.get("role") == "user"]
     if (
-        ASKS_TO_COME.search(user_message)
+        names_a_day(user_message)
         or cannot_pay([*said, user_message])
         or agreed_time(history, user_message)
     ):

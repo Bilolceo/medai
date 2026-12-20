@@ -71,6 +71,76 @@ def day_asked(user_message: str, now: datetime) -> datetime | None:
     return now + timedelta(days=1 if any(found[f"tomorrow{n}"] for n in ("", "2", "3")) else 0)
 
 
+# "Сешанба кунига абеддан кейинги вактга кабул кила оласизми", "сешанба куни
+# соат 15.00 да Тошкентга келамиз" got "сешанба куни 15:00 да қабул йўқ" and
+# the complaint question, and the administrator booked the family by hand
+# (live, 2026-12-20; the doctor's side: "joy bor yoki joy yo'q deb yozadi,
+# konsultatsiya olmayapti"). A weekday named with coming is a day asked for,
+# like "bugun" and "ertaga".
+_WEEKDAYS = (
+    r"dushanba|душанба|понедельник",
+    r"seshanba|сешанба|вторник",
+    r"chorshanba|чоршанба|сред[аыу]",
+    r"payshanba|пайшанба|четверг",
+    r"juma|жума|пятниц[аыу]",
+    r"shanba|шанба|суббот[аыу]",
+)
+_WEEKDAY = re.compile(
+    r"(?i)\b(?:" + "|".join(f"(?P<d{n}>{w})" for n, w in enumerate(_WEEKDAYS)) + r")\w*"
+)
+_TO_COME = re.compile(
+    r"(?i)\bkel(?!di|gan\b|ganman|gandim)\w*|\bbor(?:aman|amiz|sam|sak|ib|ay|a\s+ol)\w*"
+    r"|\bqabul\w*|\bnavbat\w*|\byoz(?:ib\s+qo|il|ing|vor)\w*|\bbo.?sh\s+(?:joy|vaqt)\w*"
+    r"|\bкел(?!ди|ган\b|ганман|гандим)\w*|\bбор(?:аман|амиз|сам|сак|иб|ай|а\s+ол)\w*"
+    r"|\b[қк]абул\w*|\bнавбат\w*|\bёз(?:иб\s+[қк]|ил|инг|вор)\w*|\bб[ўу]ш\s+(?:жой|ва[қк]т)\w*"
+    r"|прид|прийти|приехать|подойти|подъехать|приед|запис|при[её]м|свободн"
+)
+# "Seshanba kuni kela olmayman", "seshanba band": that day is not wanted.
+_NOT_THEN = re.compile(
+    r"(?i)olmay|ololmay|bo.?lmay|bandman|ishim\s+bor|emas\b|олмай|ололмай|б[ўу]лмай|бандман"
+    r"|ишим\s+бор|эмас\b|не\s+смог|не\s+могу|занят"
+)
+_AFTERNOON = re.compile(
+    r"(?i)(?:abed|obed|tush|peshin|абед|обед|туш|пешин)\w*\s+(?:dan\s+|дан\s+)?(?:keyin|кейин)\w*"
+    r"|после\s+обеда|днём|днем"
+)
+# "Тошкентга соат 15:00 да келамиз", "yetib kelaman", "приедем в 15:00": the
+# hour they name is when they reach the city, not the clinic -- that very slot
+# is too early (2026-12-20, real model: arriving 15:00 was offered 15:00).
+_ARRIVE = re.compile(
+    r"(?i)(?:toshkent|тошкент)\w*\s+(?:\S+\s+){0,4}?(?:kel|кел)\w*"
+    r"|(?:yetib|етиб)\s+(?:kel|кел)\w*"
+    r"|при[её]д|прилет|прилёт|прибыва|поезд|самол[её]т|poyezd|poezd|samolyot"
+)
+
+
+def names_a_day(user_message: str) -> bool:
+    """The patient asks to come on a day they name -- today, tomorrow or a weekday."""
+    if ASKS_TO_COME.search(user_message):
+        return True
+    return bool(
+        _WEEKDAY.search(user_message)
+        and _TO_COME.search(user_message)
+        and not _NOT_THEN.search(user_message)
+    )
+
+
+def wanted_visit(user_message: str, now: datetime) -> tuple[datetime, str | None] | None:
+    """The day the patient asks to come on and the earliest hour they named
+    ("15:00", "abeddan keyin" = 13:00), or None."""
+    day = day_asked(user_message, now)
+    if day is None:
+        if not names_a_day(user_message):
+            return None
+        found = _WEEKDAY.search(user_message)
+        assert found is not None
+        weekday = next(n for n in range(len(_WEEKDAYS)) if found[f"d{n}"])
+        day = now + timedelta(days=(weekday - now.weekday()) % 7)
+    hours = sorted(times_in(user_message))
+    after = hours[0] if hours else ("13:00" if _AFTERNOON.search(user_message) else None)
+    return day, after
+
+
 _YES = re.compile(
     r"(?i)^\W*(?:ha|xa|xo.?p|hop|mayli|boraman|boramiz|kelaman|kelamiz|bo.?ladi|yaxshi|ok|albatta"
     r"|ҳа|ха|хў?о?п|майли|бораман|борамиз|келаман|келамиз|бўлади|болади|яхши|ок|албатта"
@@ -189,25 +259,39 @@ def wish_notes(
             " consultation card. No complaint, age or place now; when the name is not known, ask"
             " for it together with the receipt and the phone number.\n"
         )
-    day = None if booked else day_asked(user_message, now)
-    if day is None:
+    wanted = None if booked else wanted_visit(user_message, now)
+    if wanted is None:
         return ""
+    day, after = wanted
     free = [s for s in slots if s.date() == day.date() and s > now]
-    if free:
+    arriving = after is not None and bool(_ARRIVE.search(user_message))
+    fits = [
+        s
+        for s in free
+        if after is None or (f"{s:%H:%M}" > after if arriving else f"{s:%H:%M}" >= after)
+    ]
+    named = f"{day:%A %Y-%m-%d}" + (
+        f", arriving in Tashkent at {after}" if arriving else f" from {after}" if after else ""
+    )
+    if fits:
         return (
-            "\n## THE PATIENT ASKS TO COME ON A DAY THEY NAMED\nOffer ONE time, the first free one"
-            f" that day in this reply and ask only whether it suits them: {free[0]:%H:%M}"
-            f' ("Bugun 15:00 da bo\'sh joy bor ekan, shu vaqtga kela olasizmi?", with'
-            f" {free[0]:%H:%M} and the right day). The complaint, the name and the"
-            " place are asked after they agree."
-            " (A child under 10 is still not seen.)\n"
+            f"\n## THE PATIENT ASKS TO COME ON A DAY THEY NAMED ({named})\nFree then:"
+            f" {', '.join(f'{s:%H:%M}' for s in fits[:4])}. Offer ONE time, the first of these"
+            " they can reach (an hour they ARRIVE in Tashkent leaves them time to get to the"
+            " clinic), in this reply, and ask only whether it suits them"
+            f' ("Bugun 15:00 da bo\'sh joy bor ekan, shu vaqtga kela olasizmi?", with the right'
+            " day and time). Never say that day has no free time. The complaint, the name and"
+            " the place are asked after they agree. (A child under 10 is still not seen.)\n"
         )
-    later = [s for s in slots if s > now]
-    if not later:
+    # Their hour is past that day's last time, or the day is full: the next day's first.
+    instead = [s for s in slots if s.date() > day.date()][:2]
+    if not instead:
         return ""
     return (
-        "\n## THE PATIENT ASKS TO COME ON A DAY THEY NAMED\nThat day has no free time: say so and"
-        f" offer the first free one, {later[0]:%d.%m %H:%M}, asking whether it suits them.\n"
+        f"\n## THE PATIENT ASKS TO COME ON A DAY THEY NAMED ({named})\nNothing is free then."
+        " Say so in a few words and, in the same reply, offer the nearest free times instead:"
+        f" {', '.join(f'{s:%A %d.%m %H:%M}' for s in instead)} -- and ask which suits them."
+        ' Never only "qabul yo\'q" / "joy yo\'q" with nothing offered.\n'
     )
 
 

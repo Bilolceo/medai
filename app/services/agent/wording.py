@@ -65,8 +65,10 @@ _LATIN_SLIP = re.compile(
     r"(?<![\w@./:#'‘ʻ’`-])(?:[a-z][a-z'‘ʻ’`]{2,}"
     r"|(?:Oldin|Mayli|Unda|Yaxshi|Kunduzgi|Kechki|Tushunarli|Rahmat|Bugun|Ertaga|Boshqa|Doktor"
     r"|Falloprotez|Ligamentotomiya|Kompleks|Skrotoplastika|Varikotsele|Gidrotsele|Denervatsiya"
-    r"|Selektiv|Toshkent|Manzil|To['‘ʻ’`]lov|To['‘ʻ’`]lab))(?![\w@/:'‘ʻ’`-]|\.\w)"
+    r"|Selektiv|Toshkent|Manzil|To['‘ʻ’`]lov|To['‘ʻ’`]lab))(?![\w@/'‘ʻ’`-]|:\S|\.\w)"
 )
+# A colon then a space ends a word ("Тўлов учун karta: 9860 …", live, 2026-12-20);
+# a colon run on is a link's ("https://").
 
 
 # A capitalised Latin word opening a sentence that goes on in Cyrillic:

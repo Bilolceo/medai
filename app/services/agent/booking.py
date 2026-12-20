@@ -113,6 +113,10 @@ _A_DAY = re.compile(
     r"|сегодня|завтра|послезавтра|понедельник|вторник|сред[ау]|четверг|пятниц|суббот|воскресень"
     r"|yanvar|fevral|mart|aprel|may\b|iyun|iyul|avgust|sentabr|sentyabr|oktabr|oktyabr|noyabr"
     r"|dekabr|январ|феврал|март|апрел|мая\b|май\b|июн|июл|август|сентябр|октябр|ноябр|декабр)"
+    # "23-чи", "23 chiga", "23-го", "23.12": a date the patient named -- not
+    # "ertaga" put in front of its hour ("23-чи эртага 10:00", live, 2026-12-20).
+    r"|\b(?:[1-9]|[12]\d|3[01])\s?[-–]?\s?(?:i?n?chi|и?н?чи|го\b|ое\b|число|числа)"
+    r"|\b(?:[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\b(?![.:]\d)"
 )
 
 # How far back a day still belongs to the time now agreed on.

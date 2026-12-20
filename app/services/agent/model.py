@@ -6,7 +6,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -97,22 +97,49 @@ def sent_cards(images: Sequence[Mapping[str, Any]], own_turns: Sequence[str]) ->
     ]
 
 
+def _runs(times: Sequence[datetime], step: timedelta) -> list[str]:
+    """One day's free times as ranges: 09:00–15:30 rather than fourteen times."""
+    runs: list[list[datetime]] = []
+    for time in times:
+        if runs and time - runs[-1][-1] == step:
+            runs[-1].append(time)
+        else:
+            runs.append([time])
+    return [f"{r[0]:%H:%M}" if len(r) == 1 else f"{r[0]:%H:%M}–{r[-1]:%H:%M}" for r in runs]
+
+
 def _book(slots: Sequence[datetime], now_local: datetime) -> str:
-    """The free times, day by day, as the prompt shows them."""
+    """The free times, day by day, as the prompt shows them.
+
+    Every free time of every day, as ranges. The book once showed each day's
+    first eight times and its first four days: Tuesday read "09:00 … 12:30",
+    a family coming at 15:00 was told "seshanba 15:00 da qabul yo'q" while
+    the whole afternoon was free, and the administrator booked them by hand
+    (live, 2026-12-20)."""
     lines = [f"Right now: {now_local:%A %Y-%m-%d %H:%M} (Tashkent)."]
     if not slots:
         lines.append("Nothing is free in the coming week — offer to take their number for a call.")
         return "\n".join(lines)
-    by_day: dict[str, list[str]] = {}
+    by_day: dict[str, list[datetime]] = {}
     for slot in slots:
         days = (slot.date() - now_local.date()).days
         label = {0: "TODAY (bugun)", 1: "TOMORROW (ertaga)"}.get(days, f"{slot:%A %Y-%m-%d}")
-        by_day.setdefault(label, []).append(f"{slot:%H:%M}")
+        by_day.setdefault(label, []).append(slot)
+    gaps = [b - a for a, b in zip(slots, slots[1:], strict=False) if a.date() == b.date() and b > a]
+    # The grid's own step; two lone times far apart are not a range.
+    step = min(gaps, default=timedelta(minutes=30))
+    if step > timedelta(hours=1):
+        step = timedelta(minutes=30)
     if (slots[0].date() - now_local.date()).days > 0:
         # Not "to'lgan": at nine in the evening nobody has filled the day, it
         # is over (live, 2026-12-14, to three patients).
         lines.append("Nothing is left today (bugunga bo'sh vaqt qolmadi) -- never say it is full.")
-    lines += [f"- {day}: {', '.join(times[:8])}" for day, times in list(by_day.items())[:4]]
+    lines.append(
+        f"A range is every {int(step.total_seconds() // 60)} minutes from its first time to its"
+        " last, all of them free (09:00–15:30 = 09:00, 09:30 … 15:30). A day not listed has no"
+        " free time."
+    )
+    lines += [f"- {day}: {', '.join(_runs(times, step))}" for day, times in by_day.items()]
     return "\n".join(lines)
 
 

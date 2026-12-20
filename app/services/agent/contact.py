@@ -6,13 +6,15 @@ left for another doctor (live, 2026-12-17). The number goes to the
 administrator as a lead, whatever the model made of it, and nobody is told
 "bera olmayman"."""
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 from app.rag.llm import ChatMessage
 from app.services import phone_check
-from app.services.agent.model import Answer
+from app.services.agent.model import PROFILES, Answer
 from app.services.agent.patterns import CARD_NUMBER
 from app.services.agent.promises import NOBODY_CALLED
 from app.services.agent.safety import COMPLAINT_ABOUT_US
@@ -197,3 +199,62 @@ def keep_contact(
         lines = _THANKS.get(script or "uz-latn", _THANKS["uz-latn"])
         answer.messages = [lines[contact.call]]
         answer.cards = []
+
+
+# "Telefon raqamingizni bering", "qanday bog'lansam bo'ladi?", "дайте номер":
+# the number at once, "operatorimiz bilan gaplashishingiz mumkin" -- never
+# "sizga telefon raqam bera olmayman" (the doctor's side, 2026-12-20). Not the
+# patient's own number ("raqamimni yozing"), not the card's ("karta raqami").
+_OUR_NUMBER = re.compile(
+    r"(?i)\b(?:raqam|nomer|telefon)(?!im)\w*\s+(?:\w+\s+)?(?:ber|tashla|yubor|yoz(?:ib|vor)|qaysi|bormi)"
+    r"|\b(?:raqam|nomer|telefon)\w*?(?:ingiz|laringiz|ingizlar)\w*"
+    r"|\b(?:aloqa|kontakt|admin\w*|operator\w*|registrat\w*|klinika\w*|doktor\w*|vrach\w*)"
+    r"\s+(?:raqam|nomer|telefon)\w*"
+    r"|\bqan(?:day|aqa)\s+(?:qilib\s+)?bog.?lan\w*|\btel\s+(?:raqam|nomer)\w*"
+    r"|\b(?:рақам|ракам|номер|телефон)(?!им)\w*\s+(?:\w+\s+)?(?:бер|ташла|юбор|ёз(?:иб|вор)|[қк]айси|борми)"
+    r"|\b(?:рақам|ракам|номер|телефон)\w*?(?:ингиз|ларингиз|ингизлар)\w*"
+    r"|\b(?:ало[қк]а|контакт|админ\w*|оператор\w*|регистрат\w*|клиника\w*|доктор\w*|врач\w*)"
+    r"\s+(?:рақам|ракам|номер|телефон)\w*"
+    r"|\b[қк]ан(?:дай|а[қк]а)\s+(?:[қк]илиб\s+)?бо[ғг]лан\w*"
+    r"|(?:дайте|скиньте|скажите|напишите|оставьте)\s+(?:ваш\w*\s+)?(?:номер|телефон)"
+    r"|(?:номер|телефон)\s+(?:клиники|врача|доктора|администратор\w*|для\s+связи)"
+    r"|номер\s+телефона|\bваш\s+(?:номер|телефон)|как\s+(?:с\s+вами\s+)?(?:связаться|позвонить)|куда\s+звонить"
+)
+_NOT_OURS = re.compile(
+    r"(?i)karta|карт[аеуы]|plastik|пластик|humo|uzcard|хумо|узкард|chek|чек|to.?lov|т[ўу]лов|оплат"
+    r"|raqam(?:im|imni|imga)|nomer(?:im|imni)|telefon(?:im|imni)|рақам(?:им|имни)|номер(?:им|имни)"
+    r"|телефон(?:им|имни)|мой\s+номер|моего\s+номера|qoldir|қолдир|оставлю"
+)
+
+
+def asks_our_number(user_message: str) -> bool:
+    if phone_check.read(user_message) is not None or _NOT_OURS.search(user_message):
+        return False
+    return bool(_OUR_NUMBER.search(user_message))
+
+
+@lru_cache
+def operator_lines(profile: str) -> dict[str, str]:
+    path = PROFILES / profile / "operator_phone.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+_INTRODUCES = re.compile(r"(?i)administratoriman|администраториман|администратор доктора")
+
+
+def number_when_asked(answer: Answer, user_message: str, profile: str, script: str | None) -> None:
+    """Asked for our number: the operator's line, whatever the model wrote."""
+    if not asks_our_number(user_message):
+        return
+    lines = operator_lines(profile)
+    line = lines.get(script or "uz-latn") or lines.get("uz-latn")
+    if not line:
+        return
+    digits = re.sub(r"\D", "", line)
+    if any(digits in re.sub(r"\D", "", m) for m in answer.messages):
+        return
+    at = 1 if answer.messages and _INTRODUCES.search(answer.messages[0]) else 0
+    if len(answer.messages) >= 3:
+        answer.messages[at] = f"{line} {answer.messages[at]}"
+    else:
+        answer.messages.insert(at, line)

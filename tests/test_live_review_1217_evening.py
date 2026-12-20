@@ -101,8 +101,10 @@ async def test_the_doctors_number_asked_is_answered_with_the_way_on() -> None:
     model = Scripted({"messages": [f"{REFUSED} Yoshingiz nechada?"]})
     answer = await answer_to(model, "doktor raqamini bering")
     assert answer is not None and answer.lead is None
+    # And the operator's number (the doctor's side, 2026-12-20).
     assert answer.messages == [
-        "Doktor bilan konsultatsiyaga shu yerning o'zida yozib qo'yaman. Yoshingiz nechada?"
+        "Operatorimiz bilan gaplashishingiz mumkin: +998 77 690 60 06.",
+        "Doktor bilan konsultatsiyaga shu yerning o'zida yozib qo'yaman. Yoshingiz nechada?",
     ]
 
 
@@ -329,7 +331,9 @@ async def test_the_address_asked_with_a_price_is_not_left_out() -> None:
     said = ["Vodyanka (gidrotsele) operatsiyasi narxi 5 000 000 so'm."]
     wrote = "Manzil qayerda?\nVodyanka narxi ?\nSiz bn qanday bogʻlansam boʻladi ?"
     answer = await answer_to(Scripted({"messages": said}), wrote)
-    assert answer is not None and answer.messages == [*said, ADDRESS]
+    # "Qanday bog'lansam?" gets the operator's number (the doctor's side, 2026-12-20).
+    operator = "Operatorimiz bilan gaplashishingiz mumkin: +998 77 690 60 06."
+    assert answer is not None and answer.messages == [operator, *said, ADDRESS]
     twice = await answer_to(Scripted({"messages": [ADDRESS]}), "manzil qayerda")
     assert twice is not None and twice.messages == [ADDRESS]
 
