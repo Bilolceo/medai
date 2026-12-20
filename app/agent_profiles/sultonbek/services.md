@@ -16,6 +16,14 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   costs 990 000 so'm** — urological, andrological, or steroids/hormones (sport) alike (Humoyun, 2026-11-24).
 - **sport — Steroids, anabolics, a "course", hormones, testosterone, GH, sport pharmacology** — DAYTIME only
   (09:00–16:00): **500 000 so'm**, ahead **250 000 so'm**. In the evening it is the evening one, 990 000 so'm. Words: steroid, anabolik, kurs, "курста", gormon, testosteron, GH, "набор мышц".
+  **Coming again** (on the sport card itself): "Ikki bosqichli to'liq konsultatsiyadan keyin 1,5 oy (6 hafta)
+  ichida qayta qabulga kelsangiz, konsultatsiya narxi 330 000 so'm bo'ladi. 1,5 oydan o'tib kelsangiz,
+  konsultatsiya narxi to'liq bo'ladi." (Cyrillic: "Икки босқичли тўлиқ консультациядан кейин 1,5 ой (6 ҳафта)
+  ичида қайта қабулга келсангиз, консультация нархи 330 000 сўм бўлади. 1,5 ойдан ўтиб келсангиз, консультация
+  нархи тўлиқ бўлади."; Russian: "Если после полной двухэтапной консультации придёте повторно в течение 1,5
+  месяцев (6 недель), консультация будет стоить 330 000 сум. Позже 1,5 месяцев — полная стоимость.") Only for
+  this consultation; a second visit after the day or evening one: the cards say nothing — "Buni administratorimiz
+  aniq aytadi." (Cyrillic "Буни администраторимиз аниқ айтади."), never a sum.
 - Card for payment: 9860 1501 1048 3446 — Sultonbek Norkuziev.
 
 ## Operations (cards "op:…"; price only when asked; no prepayment, never booked by you)

@@ -54,9 +54,12 @@ _MULTIPLIER = (
 _NUMBER = r"\d+(?:[ \u00a0\u202f.,]\d{3})*(?:[.,]\d{1,2})?"
 
 # A number followed by a multiplier and/or a currency, or a currency sign in
-# front of one.
+# front of one. Never read from the middle of a number: "+2 000 000 so'm"
+# (the hydrocele card) was read as "000 000 so'm", 0, so any "+N 000 000
+# so'm" passed as the card's own (2026-12-20). A "+" before it is fine: a
+# telephone number carries no unit of money.
 _WITH_UNIT = re.compile(
-    rf"(?<![\w+])(?P<cur>\$|€|₽)?\s?(?P<num>{_NUMBER})\s*"
+    rf"(?<!\w)(?<!\d[ \u00a0\u202f.,])(?P<cur>\$|€|₽)?\s?(?P<num>{_NUMBER})\s*"
     rf"(?:(?P<mul>{_MULTIPLIER})\.?)?\s*(?P<unit>{_CURRENCY})?",
     re.IGNORECASE,
 )
@@ -77,7 +80,10 @@ _SPELLED = re.compile(
 # Never one of the rules' amounts: a sum in words is always caught.
 _UNKNOWN = Decimal(-1)
 # "200 000" with nothing after it: thousands groups ending in 000.
-_BARE = re.compile(r"(?<![\w+\d])\d{1,3}(?:[ \u00a0\u202f.,]\d{3})*[ \u00a0\u202f.,]000(?![\d])")
+_BARE = re.compile(
+    r"(?<![\w+\d])(?<!\d[ \u00a0\u202f.,])"
+    r"\d{1,3}(?:[ \u00a0\u202f.,]\d{3})*[ \u00a0\u202f.,]000(?![\d])"
+)
 
 
 def _value(number: str, multiplier: str | None) -> Decimal | None:
@@ -125,8 +131,10 @@ def amounts(text: str) -> list[tuple[str, Decimal]]:
 
 
 def allowed(rules: Iterable[str]) -> set[Decimal]:
-    """The sums the clinic's rules name."""
-    return {value for rule in rules for _, value in amounts(rule)}
+    """The sums the clinic's rules name. A sum in words is never one of
+    them, even when a rule's own wording reads like one ("on some" --
+    "o'n so'm")."""
+    return {value for rule in rules for _, value in amounts(rule) if value != _UNKNOWN}
 
 
 # A rule that says its price is given without being asked -- "so'ralmasa

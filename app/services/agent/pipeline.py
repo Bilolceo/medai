@@ -497,8 +497,10 @@ async def _prices(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) -
     """5. A sum no service names: the model is asked once to correct it --
     the corrected answer goes through the text stage like the first one --
     then the bubbles still carrying it are not sent."""
-    rules, services = load_profile(turn.profile)
-    allowed = [rules, services]
+    # Only the price list -- the doctor's cards -- gives sums. The rules
+    # quote patients too ("20 millionga qilib bering"), and those sums were
+    # let through as if the doctor had given them (2026-12-20).
+    allowed = [load_profile(turn.profile)[1]]
     wrong = _price_problems(answer, allowed)
     if not wrong:
         return answer
@@ -550,11 +552,11 @@ async def _times(provider: LLMProvider, turn: Turn, answer: Answer, raw: str) ->
     )
     if retry is not None:
         _text(retry, turn)
-        rules, services = load_profile(turn.profile)
+        services = load_profile(turn.profile)[1]
         if (
             retry.messages
             and not wrong_times(retry, turn.now, turn.slots, turn.booked)
-            and not _price_problems(retry, [rules, services])
+            and not _price_problems(retry, [services])
         ):
             return retry
     drop_wrong_times(answer, turn.now, turn.slots, turn.booked)
