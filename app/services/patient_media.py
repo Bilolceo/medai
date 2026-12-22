@@ -129,10 +129,25 @@ async def awaiting_payment(session: AsyncSession, conversation_id: uuid.UUID) ->
         .all()
     )
     acknowledgements = {" ".join(t.split())[:20] for t in RECEIPT_ACKNOWLEDGEMENTS.values()}
+    # The receipt that came was refused ("to'lov bo'lmagan"): the next photo
+    # is the receipt again.
+    refused = await session.scalar(
+        select(PatientMedia.status)
+        .where(
+            PatientMedia.conversation_id == conversation_id,
+            PatientMedia.status.in_([PatientMediaStatus.PAID, PatientMediaStatus.UNPAID]),
+            PatientMedia.created_at >= since,
+        )
+        .order_by(PatientMedia.created_at.desc())
+        .limit(1)
+    )
     for content in last:
         if not content:
             continue
-        if " ".join(content.split())[:20] in acknowledgements:
+        if (
+            refused != PatientMediaStatus.UNPAID
+            and " ".join(content.split())[:20] in acknowledgements
+        ):
             # The receipt came already, after the card: a photo now is
             # something else -- an analysis, a result -- not a second receipt.
             return None
@@ -171,26 +186,50 @@ async def receipt_ids(session: AsyncSession, media: Sequence[PatientMedia]) -> s
     }
 
 
-async def mark_receipts_seen(session: AsyncSession, user_id: uuid.UUID) -> None:
-    """The payment is confirmed: this patient's receipts need no more looking
-    at. Their other photos -- an analysis, a complaint -- still do."""
-    unseen = (
+async def settle_receipts(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    status: PatientMediaStatus,
+    by: str,
+    up_to: datetime | None = None,
+) -> int:
+    """Mark a patient's receipts PAID or UNPAID: every one still open, and the
+    latest whatever it was. An older one already looked at is left alone -- it
+    may be what a past visit was paid with -- and so are their other photos.
+    Nothing sent after `up_to` is touched: whoever pressed had not seen it."""
+    photos = (
         (
             await session.execute(
-                select(PatientMedia).where(
+                select(PatientMedia)
+                .where(
                     PatientMedia.user_id == user_id,
                     PatientMedia.kind == MediaKind.IMAGE,
-                    PatientMedia.status == PatientMediaStatus.NEW,
                 )
+                .order_by(PatientMedia.created_at.desc())
+                # Two people pressing at once settle it one after the other.
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         )
         .scalars()
         .all()
     )
-    receipts = await receipt_ids(session, unseen)
-    for photo in unseen:
-        if photo.id in receipts:
-            photo.status = PatientMediaStatus.REVIEWED
+    shown = [p for p in photos if up_to is None or p.created_at <= up_to]
+    wanted = await receipt_ids(session, shown)
+    receipts = [p for p in shown if p.id in wanted]
+    still_open = {PatientMediaStatus.NEW, PatientMediaStatus.UNPAID}
+    marked = [p for i, p in enumerate(receipts) if i == 0 or p.status in still_open]
+    if status == PatientMediaStatus.UNPAID:
+        # Money confirmed for an earlier visit is not taken back by this one.
+        marked = [p for p in marked if p.status != PatientMediaStatus.PAID]
+    for photo in marked:
+        photo.status = status
+        photo.settled_by = by
+        if photo.telegram is not None:
+            # Its Telegram messages are out of date until the bot's loop has
+            # rewritten them.
+            photo.telegram = {**photo.telegram, "shown": None}
+    return len(marked)
 
 
 def _receipt_note(offer: str) -> str:
@@ -826,8 +865,7 @@ def caption(
         )
         return (
             f"💳 TO'LOV CHEKI -- tekshiring\n👤 {who}\n🗓 {_receipt_note(receipt_for)}{ai}\n"
-            "✅ To'lov to'g'ri bo'lsa, qabul xabaridagi «✅ To'lov keldi» tugmasini yoki "
-            f"dashboardda «To'lovni tasdiqlash»ni bosing.{link}"
+            f"👇 Pul kartaga tushganini ko'rib, pastdagi tugmani bosing.{link}"
         )
     if visit:
         return f"📷 Qabulga yozilgan bemor {photos} yubordi\n👤 {who}\n🗓 {visit}{link}"

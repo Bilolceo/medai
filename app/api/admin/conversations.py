@@ -6,6 +6,7 @@ both inbound edges now check it before answering, and this is where a human
 turns it off and starts replying themselves.
 """
 
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -13,12 +14,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin.deps import require_patient_access, verify_csrf_header
 from app.api.admin.schemas import (
     AttachmentOut,
+    BotReturned,
     BotToggle,
     ConversationCounts,
     ConversationDetail,
@@ -52,6 +54,8 @@ from app.services.delivery import send_reply
 # Waiting on a person for longer than this: still owed an answer, no longer
 # the alarm at the top (the dashboard greys it after the same two days).
 STALE_PIN = timedelta(hours=48)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin/conversations", tags=["Admin — Conversations"])
 
@@ -636,6 +640,40 @@ async def set_bot_enabled(
     await session.refresh(conversation)
     [summary] = await _summaries(session, [conversation])
     return summary
+
+
+@router.post(
+    "/return-to-bot",
+    response_model=BotReturned,
+    dependencies=[Depends(verify_csrf_header)],
+)
+async def return_all_to_bot(
+    operator: Operator = Depends(require_patient_access),
+    session: AsyncSession = Depends(get_db_session),
+) -> BotReturned:
+    """ "Hammasini botga qaytarish": every conversation staff have, handed back
+    to the assistant at once -- all the rows "Operatorga o'tganlar" counts.
+
+    Nobody is written to: the assistant answers when the patient next writes.
+    So a patient waiting on a person still is, and keeps the "Javob kutmoqda"
+    mark. Whoever answers a patient afterwards takes that one over again.
+    """
+    result = await session.execute(
+        update(Conversation)
+        .where(
+            Conversation.tenant_id == get_current_tenant(),
+            Conversation.is_bot_enabled.is_(False),
+        )
+        .values(is_bot_enabled=True)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    returned: int = result.rowcount  # type: ignore[attr-defined]
+    logger.info(
+        "conversations_returned_to_bot",
+        extra={"returned": returned, "operator_id": str(operator.id)},
+    )
+    return BotReturned(returned=returned)
 
 
 @router.post(

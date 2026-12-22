@@ -508,7 +508,9 @@ async def test_a_photo_is_not_acknowledged_while_the_assistant_is_off(
     async def fake_ack(*args: Any, **kwargs: Any) -> None:
         acknowledged.append(kwargs["recipient_external_id"])
 
-    async def fake_notify(session: AsyncSession, tenant_id: UUID, media: Any, caption: str) -> None:
+    async def fake_notify(
+        session: AsyncSession, tenant_id: UUID, media: Any, caption: str, **_: Any
+    ) -> None:
         told.append(len(media))
 
     monkeypatch.setattr(tasks, "db_session", _factory(db_session))

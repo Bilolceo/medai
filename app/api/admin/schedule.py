@@ -319,6 +319,36 @@ async def confirm(
     return _out(appointment)
 
 
+@router.post(
+    "/appointments/{appointment_id}/unpaid",
+    response_model=AppointmentOut,
+    dependencies=[Depends(verify_csrf_header)],
+)
+async def unpaid(
+    appointment_id: uuid.UUID,
+    operator: Operator = Depends(require_patient_access),
+    session: AsyncSession = Depends(get_db_session),
+) -> AppointmentOut:
+    """ "To'lov bo'lmagan": the receipt was looked at and no money came. The
+    booking is cancelled and its time freed, the same as ❌ in the Telegram
+    bot; the patient is not written to."""
+    appointment = await _load(session, appointment_id)
+    tenant = await session.get(Tenant, get_current_tenant())
+    patient = await session.get(User, appointment.user_id) if appointment.user_id else None
+    by = " ".join(operator.name.split()).rstrip(".") or "xodim"
+    if not payments.awaits_payment(tenant, appointment) or not await doctor_telegram.reject_payment(
+        session,
+        doctor_telegram.Booking(appointment, patient),
+        f"{payments.NOT_PAID} dashboardda bekor qilindi ({by}).",
+        by,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu qabul allaqachon tasdiqlangan yoki bekor qilingan",
+        )
+    return _out(appointment, tenant)
+
+
 async def _outcome(
     session: AsyncSession, appointment_id: uuid.UUID, outcome: AppointmentStatus
 ) -> AppointmentOut:

@@ -145,7 +145,7 @@ async def test_the_operator_confirms_the_receipt_and_everybody_is_told_once(
     await db_session.refresh(receipt)
     await db_session.refresh(complaint)
     assert (receipt.status, complaint.status) == (
-        PatientMediaStatus.REVIEWED,
+        PatientMediaStatus.PAID,
         PatientMediaStatus.NEW,
     )
     (card,) = (await client.get("/api/admin/media?receipts=true")).json()
@@ -408,7 +408,7 @@ async def test_a_photo_after_the_payment_says_which_visit_it_is_about(
     appointment = await _paid(db_session, seed, as_tenant)
     captions: list[str] = []
 
-    async def sent(session: Any, tenant_id: Any, media: Any, caption: str) -> None:
+    async def sent(session: Any, tenant_id: Any, media: Any, caption: str, **_: Any) -> None:
         captions.append(caption)
 
     monkeypatch.setattr(tasks.doctor_telegram, "notify_patient_media", sent)

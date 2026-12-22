@@ -67,6 +67,10 @@ class ConversationCounts(BaseModel):
     bot_only: int = 0
 
 
+class BotReturned(BaseModel):
+    returned: int
+
+
 class ConversationSummary(BaseModel):
     id: uuid.UUID
     status: str

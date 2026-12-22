@@ -34,6 +34,7 @@ webhook pointed at yesterday's address is a bot gone quiet without saying so.
 
 import asyncio
 import html
+import json
 import logging
 import re
 import uuid
@@ -53,6 +54,7 @@ from app.core.tenant_context import reset_current_tenant, set_current_tenant
 from app.models.appointment import ACTIVE_STATUSES, Appointment, AppointmentStatus
 from app.models.lead import Lead, LeadStatus
 from app.models.message import Message, MessageSender
+from app.models.patient_media import PatientMedia, PatientMediaStatus
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.rag.llm import ChatMessage
@@ -336,6 +338,20 @@ class BotAPI:
             payload["reply_markup"] = reply_markup
         await self._call("editMessageText", **payload)
 
+    async def edit_receipt(
+        self, card: Sequence[Any], text: str, reply_markup: dict[str, Any] | None = None
+    ) -> None:
+        """Rewrite a message send_photo() sent: the words under a photo, or
+        the message that stands for one. No markup takes its buttons away."""
+        chat_id, message_id, field = card
+        await self._call(
+            "editMessageText" if field == "text" else "editMessageCaption",
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=reply_markup or {"inline_keyboard": []},
+            **{field: text[:1024]},
+        )
+
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
         payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
@@ -346,25 +362,55 @@ class BotAPI:
         # getUpdates refuses to run while a webhook is set.
         await self._call("deleteWebhook")
 
-    async def send_photo(self, chat_id: int, photo: bytes, content_type: str, caption: str) -> None:
+    async def send_photo(
+        self,
+        chat_id: int,
+        photo: bytes | None,
+        content_type: str,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> list[Any] | None:
         """The photo; as a file when Telegram will not show it as one (a HEIC,
-        a picture too tall); and the words alone when it takes neither."""
+        a picture too tall); and the words alone when it takes neither, or
+        there is no photo to send. The message as edit_receipt() wants it, or
+        None when nothing went."""
+        extra = {"reply_markup": reply_markup} if reply_markup is not None else {}
         for method, field in (("sendPhoto", "photo"), ("sendDocument", "document")):
-            if await self._upload(method, field, chat_id, photo, content_type, caption):
-                return
-        await self.send(chat_id, html.escape(caption))
+            if not photo:
+                break
+            sent = await self._upload(
+                method, field, chat_id, photo, content_type, caption, reply_markup
+            )
+            if sent is not None:
+                return [chat_id, sent.get("message_id"), "caption"]
+        if not caption:
+            return None
+        # Plain text, as a caption is.
+        sent = await self._call("sendMessage", chat_id=chat_id, text=caption, **extra)
+        return [chat_id, sent.get("message_id"), "text"] if sent else None
 
     async def _upload(
-        self, method: str, field: str, chat_id: int, body: bytes, content_type: str, caption: str
-    ) -> bool:
+        self,
+        method: str,
+        field: str,
+        chat_id: int,
+        body: bytes,
+        content_type: str,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """What Telegram says it sent, or None when it refused."""
         # Multipart, so the stored bytes are sent rather than Instagram's
         # signed link, which Telegram's servers may not be allowed to fetch.
         name = f"rasm.{content_type.rpartition('/')[2] or 'jpeg'}"
+        data = {"chat_id": str(chat_id), "caption": caption[:1024]}
+        if reply_markup is not None:
+            data["reply_markup"] = json.dumps(reply_markup)
         for pause in (*PHOTO_RETRY_SECONDS, None):
             try:
                 response = await self._http.post(
                     f"{self._base}/{method}",
-                    data={"chat_id": str(chat_id), "caption": caption[:1024]},
+                    data=data,
                     files={field: (name, body, content_type)},
                 )
                 answer = response.json()
@@ -380,7 +426,7 @@ class BotAPI:
                 await asyncio.sleep(pause)
                 continue
             if answer.get("ok"):
-                return True
+                return answer.get("result") or {}
             retry_after = (answer.get("parameters") or {}).get("retry_after")
             if pause is not None and isinstance(retry_after, int) and retry_after <= 30:
                 await asyncio.sleep(retry_after + 1)
@@ -389,8 +435,8 @@ class BotAPI:
                 "doctor_telegram_call_failed",
                 extra={"method": method, "description": answer.get("description")},
             )
-            return False
-        return False
+            return None
+        return None
 
     async def set_commands(self) -> None:
         await self._call(
@@ -936,7 +982,7 @@ async def _in_tenant(tenant: Tenant, coro: Any) -> Any:
 # Buttons that change something about the doctor's day, or the patients on it.
 _DOCTOR_ONLY_KINDS = {"o", "O", "p", "t", "r"}
 # Buttons that run the desk: the doctor's and the administrator's.
-_DESK_KINDS = {"y", "n", "N", "b", "a"}
+_DESK_KINDS = {"y", "n", "N", "b", "a", "ry", "rn", "rN", "rb"}
 _DESK = {DOCTOR, ADMIN}
 _DESK_ONLY_ANSWER = "Sizda faqat ko'rish huquqi bor"
 _DOCTOR_ONLY_DATA = {"m:off", "m:pick", "m:closed", "c:ask", "c:do", "c:back"}
@@ -1148,6 +1194,13 @@ async def _on_callback(
         screen, notice = await _in_tenant(tenant, _adding_press(session, tenant, chat_id, arg))
         await api.answer_callback(callback["id"], notice)
         await show(screen)
+        return
+
+    if kind in {"ry", "rn", "rN", "rb"}:
+        field = "text" if "text" in message else "caption"
+        await _receipt_press(
+            api, session, tenant, callback, kind, arg, [chat_id, message_id, field]
+        )
         return
 
     if kind in {"y", "n", "N", "b"}:
@@ -1382,9 +1435,16 @@ async def handle_update(
 
 
 async def notify_patient_media(
-    session: AsyncSession, tenant_id: uuid.UUID, media: Sequence[Any], caption: str
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    media: Sequence[Any],
+    caption: str,
+    *,
+    receipt: bool = False,
 ) -> None:
-    """Send a patient's photos to everyone on the doctor's bot."""
+    """Send a patient's photos to everyone on the doctor's bot. A payment
+    receipt goes with the buttons that settle it, and remembers its messages
+    so that they can say how it ended (refresh_receipts)."""
     settings = get_settings()
     if not settings.doctor_telegram_bot_token:
         return
@@ -1398,19 +1458,271 @@ async def notify_patient_media(
     images = [m for m in media if m.content]
     if not images:
         caption += "\n⚠️ Rasm yuklanmadi — Instagram'da ochib ko'ring."
+    head = (images or list(media) or [None])[0] if receipt else None
+    markup = _receipt_buttons(head) if head is not None else None
+    cards: list[list[Any]] = []
     for chat_id in chats:
         try:
             if not images:
-                await api.send(chat_id, html.escape(caption))
+                card = await api.send_photo(chat_id, None, "", caption, markup)
+                if card is not None:
+                    cards.append(card)
             for index, item in enumerate(images):
-                await api.send_photo(
+                first = index == 0
+                card = await api.send_photo(
                     chat_id,
                     item.content,
                     item.content_type or "image/jpeg",
-                    caption if index == 0 else "",
+                    caption if first else "",
+                    markup if first else None,
                 )
+                if first and card is not None:
+                    cards.append(card)
         except Exception as exc:  # noqa: BLE001 - one chat must not cost the others the photo
             logger.error("doctor_telegram_photo_lost", extra={"error": type(exc).__name__})
+    if head is not None and cards:
+        head.telegram = {
+            "cards": cards,
+            "caption": caption,
+            # The whole burst is one receipt: a press settles all of it.
+            "up_to": max(m.created_at for m in media).isoformat(),
+            "shown": PatientMediaStatus.NEW,
+        }
+        await session.commit()
+
+
+# --- a receipt's own buttons ------------------------------------------------------
+#
+# The receipt is settled where it is looked at: under its photo here, or on the
+# dashboard. Whichever comes first, the other says so -- the dashboard reads
+# the photo's status, and refresh_receipts() rewrites every message here.
+
+_SETTLED = (PatientMediaStatus.PAID, PatientMediaStatus.UNPAID)
+
+
+def _receipt_buttons(media: PatientMedia) -> dict[str, Any]:
+    key = media.id.hex[:12]
+    return {
+        "inline_keyboard": [
+            [_btn("✅ To'lov keldi", f"ry:{key}"), _btn("❌ To'lov bo'lmagan", f"rn:{key}")]
+        ]
+    }
+
+
+async def _receipt_by_short_id(
+    session: AsyncSession, tenant: Tenant, short_id: str
+) -> PatientMedia | None:
+    if not re.fullmatch(r"[0-9a-f]{12}", short_id):
+        return None
+    rows = (
+        (
+            await session.execute(
+                select(PatientMedia)
+                .where(
+                    PatientMedia.tenant_id == tenant.id,
+                    func.replace(cast(PatientMedia.id, String), "-", "").like(f"{short_id}%"),
+                )
+                # Held until the press is settled: two phones, or a phone and
+                # the dashboard, one after the other.
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return rows[0] if len(rows) == 1 else None
+
+
+async def receipt_visits(
+    session: AsyncSession, tenant: Tenant | None, receipts: Mapping[uuid.UUID, datetime]
+) -> dict[uuid.UUID, Appointment]:
+    """The booking each patient's receipt is for, by patient: a visit after it
+    was sent -- last month's is not what today's money is for -- and of two,
+    the one still waiting on the payment."""
+    if tenant is None:
+        return {}
+    rows = (
+        await session.execute(
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.user_id.in_(list(receipts)),
+                Appointment.status != AppointmentStatus.CANCELLED,
+            )
+            .order_by(Appointment.created_at)
+            .execution_options(populate_existing=True)
+        )
+    ).scalars()
+    found: dict[uuid.UUID, Appointment] = {}
+    for appointment in rows:
+        assert appointment.user_id is not None  # filtered on it above
+        if appointment.scheduled_at <= receipts[appointment.user_id]:
+            continue
+        held = found.get(appointment.user_id)
+        if (
+            held is not None
+            and payments.awaits_payment(tenant, held)
+            and not payments.awaits_payment(tenant, appointment)
+        ):
+            continue
+        found[appointment.user_id] = appointment
+    return found
+
+
+async def _receipt_visit(
+    session: AsyncSession, tenant: Tenant, media: PatientMedia
+) -> Appointment | None:
+    visits = await receipt_visits(session, tenant, {media.user_id: media.created_at})
+    return visits.get(media.user_id)
+
+
+async def _receipt_text(session: AsyncSession, tenant: Tenant, media: PatientMedia) -> str:
+    """The caption of a settled receipt: what was sent, and how it ended."""
+    sent = str((media.telegram or {}).get("caption") or "💳 TO'LOV CHEKI")
+    lines = [
+        line.replace(" -- tekshiring", "") for line in sent.split("\n") if not line.startswith("👇")
+    ]
+    by = media.settled_by or "xodim"
+    if media.status == PatientMediaStatus.UNPAID:
+        return "\n".join([*lines, "", f"❌ TO'LOV BO'LMAGAN — {by}", "💬 Bemorga o'zingiz yozing."])
+    lines += ["", f"✅ TO'LOV TASDIQLANDI — {by}"]
+    visit = await _receipt_visit(session, tenant, media)
+    if visit is None:
+        lines.append(
+            "⚠️ Hali qabulga yozilmagan: dashboard → To'lov cheklari → «Qabulga yozish». "
+            "Bemorga xabar shunda boradi."
+        )
+        return "\n".join(lines)
+    local = visit.scheduled_at.astimezone(CLINIC_TIMEZONE)
+    lines.append(f"📅 Qabul: {local:%d.%m.%Y}, {local:%H:%M}")
+    paid = payments.confirmed(visit)
+    if paid is not None and paid.outcome == payments.TOLD:
+        lines.append("📨 Bemorga yozildi.")
+    elif paid is not None and paid.outcome == payments.UNTOLD:
+        lines.append("⚠️ Bemorga yozib bo'lmadi — qo'ng'iroq qiling.")
+    return "\n".join(lines)
+
+
+async def _receipt_press(
+    api: BotAPI,
+    session: AsyncSession,
+    tenant: Tenant,
+    callback: dict[str, Any],
+    kind: str,
+    short_id: str,
+    card: list[Any],
+) -> None:
+    """A button under a receipt's photo."""
+    media = await _receipt_by_short_id(session, tenant, short_id)
+    if media is None:
+        await session.rollback()
+        await api.answer_callback(callback["id"], "Bu chek topilmadi")
+        return
+    if media.status in _SETTLED:
+        # Settled on another phone or on the dashboard a moment ago.
+        text = await _in_tenant(tenant, _receipt_text(session, tenant, media))
+        await session.commit()
+        await api.answer_callback(
+            callback["id"],
+            (
+                "To'lov allaqachon tasdiqlangan"
+                if media.status == PatientMediaStatus.PAID
+                else "«To'lov bo'lmagan» deb belgilangan"
+            ),
+        )
+        await api.edit_receipt(card, text)
+        return
+
+    sent = str((media.telegram or {}).get("caption") or "💳 TO'LOV CHEKI")
+    if kind in {"rn", "rb"}:
+        visit = await _in_tenant(tenant, _receipt_visit(session, tenant, media))
+        await session.commit()
+        await api.answer_callback(callback["id"])
+        if kind == "rb":
+            await api.edit_receipt(card, sent, _receipt_buttons(media))
+            return
+        freed = "Qabul bekor qilinadi, vaqt bo'shaydi. " if visit is not None else ""
+        await api.edit_receipt(
+            card,
+            f"{sent}\n\n❓ TO'LOV BO'LMAGANMI?\n{freed}Bemorga avtomatik xabar yuborilmaydi.",
+            {
+                "inline_keyboard": [
+                    [_btn("❌ Ha, to'lov bo'lmagan", f"rN:{short_id}")],
+                    [_btn("⬅️ Orqaga", f"rb:{short_id}")],
+                ]
+            },
+        )
+        return
+
+    by = _who(callback.get("from") or {})
+    await api.answer_callback(
+        callback["id"], "Tasdiqlanyapti…" if kind == "ry" else "Belgilanyapti…"
+    )
+    await _in_tenant(
+        tenant, _settle_receipt(session, tenant, media, by, card[0], paid=kind == "ry")
+    )
+    # Every phone's message about it, this one's included.
+    await _in_tenant(tenant, refresh_receipts(api, session, tenant))
+
+
+async def _settle_receipt(
+    session: AsyncSession, tenant: Tenant, media: PatientMedia, by: str, chat_id: int, *, paid: bool
+) -> None:
+    up_to = (media.telegram or {}).get("up_to")
+    seen = datetime.fromisoformat(up_to) if up_to else media.created_at
+    status = PatientMediaStatus.PAID if paid else PatientMediaStatus.UNPAID
+    # Its own transaction with the row held: only one press gets past here.
+    await patient_media.settle_receipts(session, media.user_id, status, by, seen)
+    media.status, media.settled_by = status, by
+    await session.commit()
+    logger.info("doctor_receipt_settled", extra={"media_id": str(media.id), "status": status})
+    visit = await _receipt_visit(session, tenant, media)
+    if visit is None or not payments.awaits_payment(tenant, visit):
+        return
+    booking = Booking(visit, await session.get(User, media.user_id))
+    if not paid:
+        await reject_payment(session, booking, UNPAID_NOTE, by)
+        return
+    if await settle_payment(session, booking, get_settings(), by) is not None:
+        # This chat has the settled receipt before it; the others are told.
+        told = dict(tenant.settings.get(ADDED_BY_KEY) or {})
+        await _remember(session, tenant, **{ADDED_BY_KEY: {**told, booking.short_id: chat_id}})
+
+
+async def refresh_receipts(api: BotAPI, session: AsyncSession, tenant: Tenant) -> None:
+    """Bring the receipts' messages up to date with what was decided -- here,
+    or on the dashboard."""
+    shown = PatientMedia.telegram["shown"].astext
+    rows = (
+        (
+            await session.execute(
+                select(PatientMedia)
+                .where(
+                    PatientMedia.tenant_id == tenant.id,
+                    PatientMedia.telegram.is_not(None),
+                    PatientMedia.status.in_(_SETTLED),
+                    shown.is_distinct_from(PatientMedia.status),
+                )
+                .order_by(PatientMedia.created_at)
+                .limit(20)
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for media in rows:
+        status = media.status
+        text = await _receipt_text(session, tenant, media)
+        for card in (media.telegram or {}).get("cards") or []:
+            try:
+                await api.edit_receipt(card, text)
+            except Exception:  # noqa: BLE001 - one chat must not stop the others
+                logger.warning("doctor_receipt_edit_failed", exc_info=True)
+        # Only what was read above: decided again meanwhile, it is shown again.
+        media.telegram = {**(media.telegram or {}), "shown": status}
+        await session.commit()
 
 
 async def visit_of(
@@ -1558,7 +1870,7 @@ def _booking_lines(
 # the patient by ❌: whether the money is late or never coming is a
 # conversation for a person.
 
-UNPAID_NOTE = "To'lov kelmadi -- Telegram'dan bekor qilindi."
+UNPAID_NOTE = f"{payments.NOT_PAID} Telegram'dan bekor qilindi."
 
 
 def _visit_line(appointment: Appointment) -> str:
@@ -1747,7 +2059,9 @@ async def settle_payment(
     # the announcing loop looks for what changed after its last look.
     appointment.updated_at = datetime.now(UTC)
     if appointment.user_id is not None:
-        await patient_media.mark_receipts_seen(session, appointment.user_id)
+        await patient_media.settle_receipts(
+            session, appointment.user_id, PatientMediaStatus.PAID, by
+        )
     await session.commit()
     await _mirror(booking)
     logger.info(
@@ -1795,15 +2109,47 @@ async def _confirmed_card(session: AsyncSession, booking: Booking, today: date) 
     return "\n".join(lines), _day_markup(booking, today)
 
 
-async def cancel_unpaid(session: AsyncSession, booking: Booking, by: str) -> Screen:
-    """❌ confirmed: the booking is cancelled, its time free again."""
+async def reject_payment(session: AsyncSession, booking: Booking, note: str, by: str) -> bool:
+    """No money came: the booking is cancelled, its time free again, and the
+    receipt marked so. The patient is not written to -- that is a
+    conversation for a person.
+
+    The one way a payment is refused, from this bot or from the dashboard.
+    False when somebody else settled the booking first: a payment confirmed a
+    moment ago -- the patient already told -- is not cancelled by an old page.
+    """
     appointment = booking.appointment
-    appointment.status = AppointmentStatus.CANCELLED
-    appointment.notes = f"{appointment.notes}\n{UNPAID_NOTE}" if appointment.notes else UNPAID_NOTE
+    taken = await session.execute(
+        update(Appointment)
+        .where(
+            Appointment.id == appointment.id,
+            Appointment.status == AppointmentStatus.SCHEDULED,
+        )
+        .values(
+            status=AppointmentStatus.CANCELLED,
+            notes=f"{appointment.notes}\n{note}" if appointment.notes else note,
+            updated_at=datetime.now(UTC),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    done: bool = taken.rowcount == 1  # type: ignore[attr-defined]
+    if done and appointment.user_id is not None:
+        await patient_media.settle_receipts(
+            session, appointment.user_id, PatientMediaStatus.UNPAID, by
+        )
     await session.commit()
-    await _mirror(booking, UNPAID_NOTE)
-    logger.info("doctor_unpaid_cancelled", extra={"appointment_id": str(appointment.id)})
+    await session.refresh(appointment)
+    if done:
+        await _mirror(booking, note)
+        logger.info("doctor_unpaid_cancelled", extra={"appointment_id": str(appointment.id)})
+    return done
+
+
+async def cancel_unpaid(session: AsyncSession, booking: Booking, by: str) -> Screen:
+    """❌ confirmed. The card it leaves."""
     today = datetime.now(CLINIC_TIMEZONE).date()
+    if not await reject_payment(session, booking, UNPAID_NOTE, by):
+        return await _confirmed_card(session, booking, today)
     lines = _booking_lines(
         "❌ <b>Qabul bekor qilindi — to'lov kelmadi</b>", booking, today, None, show_reason=False
     )
@@ -1929,6 +2275,9 @@ async def _announce_bookings(
         rows = []  # fall through to retry on the next poll
 
     for appointment, patient, moment in rows:
+        # Copies: the ones saved last time are inside tenant.settings, and a
+        # change made to them there is not seen as a change, so not saved.
+        announced, paid_told = dict(announced), dict(paid_told)
         booking = Booking(appointment, patient)
         key = appointment.id.hex[:12]
         scheduled = appointment.scheduled_at.isoformat()
@@ -1948,11 +2297,10 @@ async def _announce_bookings(
             # already says so.
             notes = appointment.notes or ""
             if key in announced and "Doktor bu" not in notes and UNPAID_NOTE not in notes:
-                text = "\n".join(
-                    _booking_lines(
-                        "❌ <b>Qabul bekor qilindi</b>", booking, today, None, show_reason=False
-                    )
-                )
+                title = "❌ <b>Qabul bekor qilindi</b>"
+                if payments.NOT_PAID in notes:
+                    title = "❌ <b>Qabul bekor qilindi — to'lov kelmadi</b>"
+                text = "\n".join(_booking_lines(title, booking, today, None, show_reason=False))
             announced.pop(key, None)
         elif (
             paid is not None
@@ -2352,6 +2700,7 @@ async def run_forever(stop: asyncio.Event) -> None:
                 token_ctx = set_current_tenant(tenant.id)
                 try:
                     await announce_new_bookings(api, session, tenant)
+                    await refresh_receipts(api, session, tenant)
                     await watch(api, session, tenant)
                 finally:
                     reset_current_tenant(token_ctx)

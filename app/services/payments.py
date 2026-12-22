@@ -19,6 +19,10 @@ TOLD = "Bemorga xabar yuborildi."
 UNTOLD = "Bemorga xabar yetkazilmadi -- qo'ng'iroq qiling."
 OVER = "Qabul vaqti o'tib ketgan, bemorga yozilmadi."
 
+# How a booking cancelled for want of the money is noted, whichever screen it
+# was cancelled on; the words after it say which.
+NOT_PAID = "To'lov kelmadi --"
+
 _LINE = re.compile(
     r"^To'lov tasdiqlandi: (?P<by>.+?)\."
     rf"(?: (?P<outcome>{'|'.join(re.escape(o) for o in (TOLD, UNTOLD, OVER))}))?$",

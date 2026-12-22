@@ -1347,6 +1347,7 @@
           <button type="button" data-scope="comments" aria-pressed="false" title="Instagram postlari ostiga yozilgan izohlardan kelgan suhbatlar">Izohlar <span class="seg-n" id="chatCommentCount" hidden></span></button>
           <button type="button" data-scope="bot" aria-pressed="false" title="Faqat botning o'zi javob bergan suhbatlar — operator aralashmagan, izohdan kelmagan">Chat bot <span class="seg-n" id="chatBotCount" hidden></span></button>
         </div>
+        <button id="allToBot" class="act primary" type="button" title="Operatordagi hamma suhbatni botga qaytarish" hidden></button>
         <span class="tb-spacer"></span>
         <span id="chatLiveHint" class="muted"></span>
         <span id="botStatePill" class="pill">—</span>
@@ -1962,7 +1963,9 @@ function appointmentRow(a, next) {
           : a.status === "scheduled" && !due
           ? el("button", { class: "act", type: "button", title: "Tasdiqlash", "aria-label": `${name}: tasdiqlash`, onclick: () => act(`/appointments/${a.id}/confirm`, "Tasdiqlandi") }, "✓")
           : null,
-        el("button", { class: "act danger", type: "button", title: "Bekor qilish", "aria-label": `${name}: bekor qilish`, onclick: () => act(`/appointments/${a.id}/cancel`, "Bekor qilindi") }, "✕"),
+        a.awaits_payment
+          ? el("button", { class: "act word danger pay", type: "button", title: "To'lov bo'lmagan: qabul bekor qilinadi", "aria-label": `${name}: to'lov bo'lmagan`, onclick: async () => { if (await markUnpaid(a, name)) await Promise.all([loadAppointments(), loadStats()]).catch((e) => toast(e.message, true)); } }, "✕ To'lov yo'q")
+          : el("button", { class: "act danger", type: "button", title: "Bekor qilish", "aria-label": `${name}: bekor qilish`, onclick: () => act(`/appointments/${a.id}/cancel`, "Bekor qilindi") }, "✕"),
       ]
     : outcome;
   return el("div", { class: "appt" + (isNext ? " next" : "") + (past ? " gone" : "") + (a.awaits_payment ? " unpaid" : "") },
@@ -2078,6 +2081,27 @@ async function confirmPaid(visit, name) {
   if (!agreed) return false;
   try { paidToast(await api(`/appointments/${visit.id}/confirm`, { method: "POST", body: {} })); }
   catch (err) { toast(err.message, true); }
+  return true;
+}
+
+// "To'lov bo'lmagan": the receipt was looked at and no money came. With a
+// booking its time is freed; the patient is not written to either way.
+async function markUnpaid(visit, name, receipt) {
+  const agreed = await uiDialog({
+    title: "To'lov bo'lmaganmi?",
+    text: (visit
+      ? `${name}, ${visitTime(visit.scheduled_at)}. Qabul bekor qilinadi, vaqt boshqalarga bo'shaydi. `
+      : `${name}. Chek «to'lov bo'lmagan» deb belgilanadi. `)
+      + "Bemorga avtomatik xabar yuborilmaydi: o'zingiz yozing.",
+    okText: "Ha, to'lov bo'lmagan",
+    danger: true,
+  });
+  if (!agreed) return false;
+  try {
+    if (visit) await api(`/appointments/${visit.id}/unpaid`, { method: "POST", body: {} });
+    else await api(`/media/patients/${receipt.user_id}/unpaid`, { method: "POST", body: { up_to: receipt.last_at } });
+    toast(visit ? "To'lov bo'lmagan: qabul bekor qilindi, vaqt bo'shadi" : "To'lov bo'lmagan deb belgilandi");
+  } catch (err) { toast(err.message, true); }
   return true;
 }
 document.getElementById("apptCancel").addEventListener("click", () => document.getElementById("apptDialog").close());
@@ -2535,6 +2559,10 @@ async function _loadChats(options = {}) {
     badge.textContent = counts ? String(counts[field] || 0) : "";
     badge.hidden = !counts || !counts[field];
   }
+  const allToBot = document.getElementById("allToBot");
+  const held = (counts && counts.taken_over) || 0;
+  allToBot.hidden = !canManage() || chatScope() !== "operator" || !held;
+  allToBot.textContent = `Hammasini botga qaytarish (${held})`;
   const emptyScope = {
     operator: "Operatorga o'tgan suhbat yo'q — hammasiga bot javob beryapti",
     comments: "Izohdan kelgan suhbat yo'q",
@@ -2661,6 +2689,30 @@ async function restartChat(id) {
     await loadChats();
   } catch (err) { toast(err.message, true); }
 }
+
+// Every conversation staff have, not only the rows on the screen: the list
+// shows fifty, and a search may have narrowed it.
+async function returnAllToBot() {
+  const button = document.getElementById("allToBot");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const counts = await api("/conversations/counts");
+    const yes = await uiDialog({
+      title: `${counts.taken_over} ta suhbat botga qaytarilsinmi?`,
+      text: "Operatorga o'tgan hamma suhbatda bot yoqiladi. Bot hozir hech kimga yozmaydi: bemor keyingi safar yozganda o'zi javob beradi. "
+        + "«Javob kutmoqda» belgilari joyida qoladi. Operator yozgan suhbat yana operatorga o'tadi.",
+      okText: "Ha, hammasini qaytarish",
+    });
+    if (!yes) return;
+    const done = await api("/conversations/return-to-bot", { method: "POST", body: {} });
+    toast(`${done.returned} ta suhbat botga qaytarildi`);
+    await loadChats();
+    if (CURRENT_CHAT) await openThread(CURRENT_CHAT);
+  } catch (err) { toast(err.message, true); }
+  finally { button.disabled = false; }
+}
+document.getElementById("allToBot").addEventListener("click", returnAllToBot);
 
 async function toggleBot(id, enabled) {
   try {
@@ -3955,11 +4007,14 @@ function renderMedia() {
 // same lightbox as the photo screen, receipts only, newest first.
 let RECEIPTS = [];
 
-async function loadReceipts() {
+async function loadReceipts(quiet) {
   const params = new URLSearchParams({ receipts: "true" });
   const q = document.getElementById("receiptSearch").value.trim();
   if (q) params.set("q", q);
-  RECEIPTS = await api("/media?" + params.toString());
+  const rows = await api("/media?" + params.toString());
+  // Asked again every half minute: redrawn only when something changed.
+  if (quiet === true && JSON.stringify(rows) === JSON.stringify(RECEIPTS)) return;
+  RECEIPTS = rows;
   renderReceipts();
 }
 
@@ -3981,15 +4036,18 @@ function renderReceipts() {
       el("div", { class: "media-head" },
         el("div", { class: "avatar" }, initials(p)),
         el("div", { class: "media-who" }, el("b", {}, patientTitle(p)), el("span", {}, sub || "Instagram bemori")),
-        p.unseen ? el("span", { class: "pill bad" }, `${p.unseen} yangi`) : el("span", { class: "pill ok" }, "✓ ko'rilgan")),
+        p.unseen ? el("span", { class: "pill bad" }, `${p.unseen} yangi`)
+          : receiptUnpaid(p) ? el("span", { class: "pill bad", title: settledBy(p) }, "to'lov bo'lmagan")
+          : receiptPaid(p) ? el("span", { class: "pill ok", title: settledBy(p) }, "✓ to'lov tasdiqlangan")
+          : el("span", { class: "pill ok" }, "✓ ko'rilgan")),
       el("div", { class: "media-thumbs" },
         shown.map((item, index) => mediaThumb(p, item, index, index === shown.length - 1 && hidden > 0 ? hidden : 0))),
       receiptVisit(p),
       el("div", { class: "media-foot" },
-        el("span", { class: "muted" }, `${p.total} ta chek · ${relativeWhen(p.last_at)}`),
+        el("span", { class: "muted" }, [`${p.total} ta chek · ${relativeWhen(p.last_at)}`, settledBy(p)].filter(Boolean).join(" · ")),
         p.conversation_id ? el("button", { class: "act", onclick: () => openPatientChat(p.conversation_id) }, icon("chat"), "Suhbat") : null,
         p.unseen ? el("button", { class: "act", title: "Chek ko'rildi, qabulga yozilmaydi", onclick: () => markPatientSeen(p).then(loadReceipts) }, "✓ Ko'rildi") : null,
-        receiptAction(p)));
+        receiptAction(p), receiptRefusal(p)));
   }));
 }
 
@@ -3998,6 +4056,29 @@ function receiptVisit(p) {
   if (!p.visit) return el("p", { class: "receipt-visit" }, icon("calendar"), "Hali qabulga yozilmagan");
   return el("p", { class: "receipt-visit" }, icon("calendar"), visitTime(p.visit.scheduled_at),
     el("span", { class: "pill " + (p.visit.awaits_payment ? "bad" : "ok") }, p.visit.awaits_payment ? "to'lov tekshirilmagan" : "qabulga yozilgan"));
+}
+
+// The latest receipt was marked "to'lov bo'lmagan" (a newer one is new again).
+function receiptUnpaid(p) {
+  return p.items.length > 0 && p.items[0].status === "unpaid";
+}
+
+// Confirmed on Telegram or here; it may still have to be booked.
+function receiptPaid(p) {
+  return p.items.length > 0 && p.items[0].status === "paid";
+}
+function settledBy(p) {
+  const by = p.items.length ? p.items[0].settled_by : null;
+  return !by ? "" : receiptPaid(p) ? `tasdiqladi: ${by}` : receiptUnpaid(p) ? `belgiladi: ${by}` : "";
+}
+
+function receiptRefusal(p) {
+  if (!canManage() || (p.visit ? !p.visit.awaits_payment : receiptUnpaid(p) || receiptPaid(p))) return null;
+  return el("button", { class: "act wide danger", type: "button", onclick: async () => {
+    if (await markUnpaid(p.visit, (p.visit && p.visit.patient_name) || patientTitle(p), p)) {
+      await Promise.all([loadReceipts(), refreshMediaBadge()]).catch((e) => toast(e.message, true));
+    }
+  } }, "✕ To'lov bo'lmagan");
 }
 
 function receiptAction(p) {
@@ -4011,7 +4092,7 @@ function receiptAction(p) {
     // The assistant could not book it (the time was taken, no time was agreed):
     // the person who checks the receipt picks the time.
     : () => openBookingForm(p);
-  return el("button", { class: "act wide" + (p.visit || p.unseen ? " primary" : ""), type: "button", onclick }, p.visit ? "✓ To'lovni tasdiqlash" : "✓ Tasdiqlab, qabulga yozish");
+  return el("button", { class: "act wide" + (p.visit || p.unseen || receiptPaid(p) ? " primary" : ""), type: "button", onclick }, p.visit ? "✓ To'lovni tasdiqlash" : receiptPaid(p) ? "Qabulga yozish" : "✓ Tasdiqlab, qabulga yozish");
 }
 
 let RECEIPT_SEARCH_TIMER = null;
@@ -4134,7 +4215,12 @@ document.getElementById("mediaUnseen").addEventListener("change", () => {
 refreshMediaBadge();
 // Only while the tab is in front: a dashboard left open all night in a
 // background tab asked the server every 30 seconds for nobody.
-setInterval(() => { if (!document.hidden) refreshMediaBadge(); }, 30000);
+setInterval(() => {
+  if (document.hidden) return;
+  refreshMediaBadge();
+  // A payment settled on Telegram shows on the open screen by itself.
+  if (!document.getElementById("tab-receipts").hidden) loadReceipts(true).catch(() => {});
+}, 30000);
 
 // --- hisobot ------------------------------------------------------------------
 //

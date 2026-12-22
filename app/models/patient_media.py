@@ -1,9 +1,10 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, Text, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, deferred, mapped_column
 
 from app.models.base import Base
@@ -12,6 +13,8 @@ from app.models.base import Base
 class PatientMediaStatus(StrEnum):
     NEW = "new"  # yangi -- nobody has looked yet
     REVIEWED = "reviewed"  # ko'rildi
+    PAID = "paid"  # to'lov tasdiqlangan -- a receipt whose money is there
+    UNPAID = "unpaid"  # to'lov bo'lmagan -- a receipt with no money behind it
 
 
 class MediaKind(StrEnum):
@@ -77,6 +80,11 @@ class PatientMedia(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, server_default=text(f"'{PatientMediaStatus.NEW}'")
     )
+    # A payment receipt only: who confirmed or refused it, and the messages on
+    # the doctor's Telegram bot that show it (app.services.doctor_telegram:
+    # cards, caption, up_to, shown).
+    settled_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    telegram: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False, index=True
     )

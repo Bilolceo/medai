@@ -1270,6 +1270,10 @@ async def handle_patient_media(
                 session, channel_id=uuid.UUID(channel_id), user_id=uuid.UUID(user_id)
             ):
                 return
+            # Read before the patient is answered: "Chekingiz keldi" in the
+            # chat says the receipt came already, and the very photo it is
+            # about went to Telegram as an ordinary one (2026-12-22).
+            offer = await patient_media.awaiting_payment(session, uuid.UUID(conversation_id))
             verdict = None
             try:
                 verdict = await patient_media.acknowledge(
@@ -1284,7 +1288,7 @@ async def handle_patient_media(
                 await session.rollback()
                 logger.exception("patient_media_ack_failed")
             await _notify_doctor_of_media(
-                session, tenant_uuid, user_id, media, uuid.UUID(conversation_id), verdict
+                session, tenant_uuid, user_id, media, uuid.UUID(conversation_id), verdict, offer
             )
             logger.info(
                 "patient_media_handled", extra={"tenant_id": tenant_id, "count": len(media)}
@@ -1336,17 +1340,15 @@ async def _notify_doctor_of_media(
     media: Any,
     conversation_id: uuid.UUID | None = None,
     verdict: Any = None,
+    offer: str | None = None,
 ) -> None:
     try:
         patient = await session.get(User, uuid.UUID(user_id))
         # A photo after the card is the payment receipt: said so on Telegram,
         # with the booking it pays for, so it is checked rather than read as
         # an analysis.
-        offer = (
-            await patient_media.awaiting_payment(session, conversation_id)
-            if conversation_id is not None
-            else None
-        )
+        if offer is None and conversation_id is not None:
+            offer = await patient_media.awaiting_payment(session, conversation_id)
         # After the payment too: whatever else the patient sends is shown with
         # the visit they are coming for.
         visit = (
@@ -1359,6 +1361,7 @@ async def _notify_doctor_of_media(
             tenant_id,
             media,
             patient_media.caption(patient, len(media), offer, verdict, visit),
+            receipt=offer is not None,
         )
     except Exception:  # noqa: BLE001
         logger.exception("patient_media_notify_failed")

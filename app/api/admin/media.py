@@ -20,12 +20,11 @@ from app.api.admin.deps import require_patient_access, verify_csrf_header
 from app.api.admin.schemas import AttachmentOut
 from app.core.db import get_db_session
 from app.core.tenant_context import get_current_tenant
-from app.models.appointment import Appointment, AppointmentStatus
 from app.models.operator import Operator
 from app.models.patient_media import MediaKind, PatientMedia, PatientMediaStatus
 from app.models.tenant import Tenant
 from app.models.user import User
-from app.services import patient_media, payments
+from app.services import doctor_telegram, patient_media, payments
 
 router = APIRouter(prefix="/api/admin/media", tags=["Admin — Patient photos"])
 
@@ -36,6 +35,8 @@ class MediaItemOut(BaseModel):
     created_at: datetime
     available: bool
     size_bytes: int | None
+    # A receipt's: who confirmed or refused the payment.
+    settled_by: str | None = None
 
 
 class ReceiptVisitOut(BaseModel):
@@ -66,36 +67,17 @@ class StatusUpdate(BaseModel):
 async def _visits(
     session: AsyncSession, tenant: Tenant | None, receipts: dict[uuid.UUID, datetime]
 ) -> dict[uuid.UUID, ReceiptVisitOut]:
-    """The booking each patient's last receipt is for: a visit after it was
-    sent -- last month's is not what today's money is for -- and of two, the
-    one still waiting on the payment."""
-    rows = (
-        await session.execute(
-            select(Appointment)
-            .where(
-                Appointment.tenant_id == get_current_tenant(),
-                Appointment.user_id.in_(list(receipts)),
-                Appointment.status != AppointmentStatus.CANCELLED,
-            )
-            .order_by(Appointment.created_at)
+    """The booking each patient's last receipt is for."""
+    visits = await doctor_telegram.receipt_visits(session, tenant, receipts)
+    return {
+        user_id: ReceiptVisitOut(
+            id=visit.id,
+            scheduled_at=visit.scheduled_at,
+            patient_name=visit.patient_name,
+            awaits_payment=payments.awaits_payment(tenant, visit),
         )
-    ).scalars()
-    found: dict[uuid.UUID, ReceiptVisitOut] = {}
-    for appointment in rows:
-        assert appointment.user_id is not None  # filtered on it above
-        if appointment.scheduled_at <= receipts[appointment.user_id]:
-            continue
-        waiting = payments.awaits_payment(tenant, appointment)
-        held = found.get(appointment.user_id)
-        if held is not None and held.awaits_payment and not waiting:
-            continue
-        found[appointment.user_id] = ReceiptVisitOut(
-            id=appointment.id,
-            scheduled_at=appointment.scheduled_at,
-            patient_name=appointment.patient_name,
-            awaits_payment=waiting,
-        )
-    return found
+        for user_id, visit in visits.items()
+    }
 
 
 @router.get("", response_model=list[MediaPatientOut])
@@ -150,6 +132,7 @@ async def list_patients(
                 created_at=media.created_at,
                 available=True,
                 size_bytes=media.size_bytes,
+                settled_by=media.settled_by,
             )
         )
 
@@ -315,6 +298,50 @@ async def mark_patient_seen(
     )
     await session.commit()
     return {"updated": result.rowcount}  # type: ignore[attr-defined]
+
+
+class ReceiptUnpaid(BaseModel):
+    # The newest receipt the screen showed: one sent since was not looked at.
+    up_to: datetime
+
+
+@router.post("/patients/{user_id}/unpaid", dependencies=[Depends(verify_csrf_header)])
+async def mark_receipt_unpaid(
+    user_id: uuid.UUID,
+    payload: ReceiptUnpaid,
+    operator: Operator = Depends(require_patient_access),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, int]:
+    """ "To'lov bo'lmagan" on a receipt no booking was made for. One with a
+    booking goes through /appointments/{id}/unpaid, which frees the time."""
+    patient = await session.get(User, user_id)
+    if patient is None or patient.tenant_id != get_current_tenant():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bemor topilmadi")
+    tenant = await session.get(Tenant, get_current_tenant())
+    visit = (await doctor_telegram.receipt_visits(session, tenant, {user_id: payload.up_to})).get(
+        user_id
+    )
+    paid = await session.scalar(
+        select(PatientMedia.id)
+        .where(
+            PatientMedia.user_id == user_id,
+            PatientMedia.status == PatientMediaStatus.PAID,
+            PatientMedia.created_at == payload.up_to,
+        )
+        .limit(1)
+    )
+    if paid is not None or visit is not None:
+        # Confirmed on Telegram, or booked, since this page was drawn.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu chek holati o'zgargan, sahifa yangilandi. Qayta ko'rib chiqing",
+        )
+    by = " ".join(operator.name.split()) or "xodim"
+    updated = await patient_media.settle_receipts(
+        session, user_id, PatientMediaStatus.UNPAID, by, payload.up_to
+    )
+    await session.commit()
+    return {"updated": updated}
 
 
 class MarkAllSeen(BaseModel):
