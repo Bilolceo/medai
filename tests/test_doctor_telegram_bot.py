@@ -159,6 +159,7 @@ async def test_the_menu_is_what_each_person_does(db_session: AsyncSession, seed:
         dt.BTN_NEXT,
         dt.BTN_ADD,
         dt.BTN_LEADS,
+        dt.BTN_PAYMENTS,
         dt.BTN_REPORT,
     ]
     # Somebody who only looks has nothing to add.

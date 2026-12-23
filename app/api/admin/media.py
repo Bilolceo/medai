@@ -7,7 +7,7 @@ and marks them seen. A patient with anything unseen sorts to the top.
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
@@ -84,6 +84,7 @@ async def _visits(
 async def list_patients(
     only_unseen: bool = Query(default=False),
     receipts: bool = Query(default=False),
+    days: int | None = Query(default=None, ge=1, le=365),
     q: str | None = Query(default=None, max_length=100),
     operator: Operator = Depends(require_patient_access),
     session: AsyncSession = Depends(get_db_session),
@@ -97,6 +98,11 @@ async def list_patients(
             .where(
                 PatientMedia.tenant_id == get_current_tenant(),
                 PatientMedia.kind == MediaKind.IMAGE,
+                *(
+                    [PatientMedia.created_at >= datetime.now(UTC) - timedelta(days=days)]
+                    if days is not None
+                    else []
+                ),
             )
             .order_by(PatientMedia.created_at.desc())
             .limit(2000)

@@ -54,7 +54,7 @@ from app.core.tenant_context import reset_current_tenant, set_current_tenant
 from app.models.appointment import ACTIVE_STATUSES, Appointment, AppointmentStatus
 from app.models.lead import Lead, LeadStatus
 from app.models.message import Message, MessageSender
-from app.models.patient_media import PatientMedia, PatientMediaStatus
+from app.models.patient_media import MediaKind, PatientMedia, PatientMediaStatus
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.rag.llm import ChatMessage
@@ -114,6 +114,8 @@ PAID_TOLD_KEY = "doctor_telegram_paid_told"
 # Conversation id -> the needs_doctor_since already escalated.
 ESCALATED_KEY = "doctor_telegram_escalated"
 SUMMARY_SENT_KEY = "doctor_telegram_summary_sent"
+# "<receipt short id>:<what is left to do>" -> when it was reminded of.
+PAYMENTS_REMINDED_KEY = "doctor_telegram_payments_reminded"
 SILENT_ALERT_KEY = "doctor_telegram_silent_alert"
 BOT_OFF_ALERT_KEY = "doctor_telegram_bot_off_alert"
 
@@ -141,6 +143,7 @@ BTN_NEXT = "📅 Ertaga"
 BTN_ADD = "➕ Qabul qo'shish"
 BTN_LEADS = "📞 Raqamlar"
 BTN_REPORT = "📊 Hisobot"
+BTN_PAYMENTS = "💳 To'lovlar"
 # The older keyboards, still on phones that have not pressed /start since.
 BTN_LIST = "📋 Qabullar"
 BTN_STATUS = "🩺 Holat"
@@ -152,7 +155,7 @@ MAIN_KEYBOARD = {
     "keyboard": [
         [{"text": BTN_TODAY}, {"text": BTN_NEXT}],
         [{"text": BTN_ADD}, {"text": BTN_LEADS}],
-        [{"text": BTN_REPORT}],
+        [{"text": BTN_PAYMENTS}, {"text": BTN_REPORT}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -170,7 +173,8 @@ VIEWER_KEYBOARD = {
     **MAIN_KEYBOARD,
     "keyboard": [
         [{"text": BTN_TODAY}, {"text": BTN_NEXT}],
-        [{"text": BTN_LEADS}, {"text": BTN_REPORT}],
+        [{"text": BTN_LEADS}, {"text": BTN_PAYMENTS}],
+        [{"text": BTN_REPORT}],
     ],
 }
 
@@ -443,6 +447,7 @@ class BotAPI:
             "setMyCommands",
             commands=[
                 {"command": "start", "description": "Bosh menyu"},
+                {"command": "tolovlar", "description": "To'lovlar: tekshirilmagan va tasdiqlangan"},
                 {"command": "holat", "description": "Bot ishlayaptimi, kim kutyapti"},
             ],
         )
@@ -730,8 +735,9 @@ def _home(role: str) -> str:
         )
     text += (
         "📞 <b>Raqamlar</b> — qo'ng'iroq kutayotganlar\n"
+        "💳 <b>To'lovlar</b> — tekshirilmagan cheklar va kim to'lagani\n"
         "📊 <b>Hisobot</b> — oxirgi 7 kun: bot va operatorlar\n\n"
-        "🔔 O'zi keladi: yangi qabul, qo'ng'iroq so'rovi, 30 daqiqadan beri javob "
+        "🔔 O'zi keladi: yangi qabul, to'lov cheki, qo'ng'iroq so'rovi, 30 daqiqadan beri javob "
         "kutayotgan bemor, ertalab bugungi va kechqurun ertangi ro'yxat, dushanba hisoboti. "
         "Bot ishlayotganini tekshirish: /holat"
     )
@@ -982,7 +988,7 @@ async def _in_tenant(tenant: Tenant, coro: Any) -> Any:
 # Buttons that change something about the doctor's day, or the patients on it.
 _DOCTOR_ONLY_KINDS = {"o", "O", "p", "t", "r"}
 # Buttons that run the desk: the doctor's and the administrator's.
-_DESK_KINDS = {"y", "n", "N", "b", "a", "ry", "rn", "rN", "rb"}
+_DESK_KINDS = {"y", "n", "N", "b", "a", "ry", "rn", "rN", "rb", "rs"}
 _DESK = {DOCTOR, ADMIN}
 _DESK_ONLY_ANSWER = "Sizda faqat ko'rish huquqi bor"
 _DOCTOR_ONLY_DATA = {"m:off", "m:pick", "m:closed", "c:ask", "c:do", "c:back"}
@@ -1166,6 +1172,10 @@ async def _on_callback(
         await api.answer_callback(callback["id"])
         await show(await _leads_view(session, tenant, role))
         return
+    if data == "m:pay":
+        await api.answer_callback(callback["id"])
+        await show(await _payments_view(session, tenant, role))
+        return
     if data == "m:status":
         await api.answer_callback(callback["id"])
         await show(await _status_view(session, tenant))
@@ -1194,6 +1204,10 @@ async def _on_callback(
         screen, notice = await _in_tenant(tenant, _adding_press(session, tenant, chat_id, arg))
         await api.answer_callback(callback["id"], notice)
         await show(screen)
+        return
+
+    if kind == "rs":
+        await _show_receipt(api, session, tenant, callback, arg, chat_id)
         return
 
     if kind in {"ry", "rn", "rN", "rb"}:
@@ -1327,7 +1341,7 @@ async def _on_callback(
 
 _MENU = frozenset(
     {
-        BTN_TODAY, BTN_NEXT, BTN_ADD, BTN_LEADS, BTN_REPORT,
+        BTN_TODAY, BTN_NEXT, BTN_ADD, BTN_LEADS, BTN_REPORT, BTN_PAYMENTS,
         BTN_LIST, BTN_STATUS, BTN_DAY_OFF, BTN_PICK, BTN_CLOSED,
     }
 )  # fmt: skip
@@ -1389,6 +1403,8 @@ async def handle_update(
         screen = _choose_day("📋 <b>Qabullar</b>", "l", today, closed=has_closed())
     elif text == BTN_LEADS:
         screen = await _leads_view(session, tenant, role)
+    elif text == BTN_PAYMENTS or text == "/tolovlar":
+        screen = await _payments_view(session, tenant, role)
     elif text == BTN_STATUS or text == "/holat":
         screen = await _status_view(session, tenant)
     elif text == BTN_DAY_OFF:
@@ -1723,6 +1739,244 @@ async def refresh_receipts(api: BotAPI, session: AsyncSession, tenant: Tenant) -
         # Only what was read above: decided again meanwhile, it is shown again.
         media.telegram = {**(media.telegram or {}), "shown": status}
         await session.commit()
+
+
+# --- "To'lovlar": who has paid, and what is left to do ------------------------------
+
+PAYMENTS_WITHIN = timedelta(days=14)
+CHECK_REMINDER_AFTER = timedelta(minutes=30)
+BOOK_REMINDER_AFTER = timedelta(hours=1)
+
+
+@dataclass(frozen=True)
+class PatientPayment:
+    """A patient's latest receipt, and the visit it is for."""
+
+    receipt: PatientMedia
+    patient: User | None
+    visit: Appointment | None
+    # A receipt nobody has settled, or a visit still waiting on its payment.
+    to_check: bool
+
+    @property
+    def short_id(self) -> str:
+        return self.receipt.id.hex[:12]
+
+    @property
+    def paid(self) -> bool:
+        return not self.to_check and self.receipt.status == PatientMediaStatus.PAID
+
+    @property
+    def to_book(self) -> bool:
+        return self.paid and self.visit is None
+
+    @property
+    def name(self) -> str:
+        if self.visit is not None and self.visit.patient_name:
+            return self.visit.patient_name
+        if self.patient is None:
+            return "Bemor"
+        username = f"@{self.patient.username}" if self.patient.username else None
+        return self.patient.name or username or self.patient.phone or "Bemor"
+
+
+async def patient_payments(
+    session: AsyncSession, tenant: Tenant, now: datetime
+) -> list[PatientPayment]:
+    """Everybody who sent a receipt lately, the newest first."""
+    rows = (
+        await session.execute(
+            select(PatientMedia, User)
+            .outerjoin(User, User.id == PatientMedia.user_id)
+            .where(
+                PatientMedia.tenant_id == tenant.id,
+                PatientMedia.kind == MediaKind.IMAGE,
+                PatientMedia.created_at >= now - PAYMENTS_WITHIN,
+            )
+            .order_by(PatientMedia.created_at.desc())
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    wanted = await patient_media.receipt_ids(session, [media for media, _user in rows])
+    latest: dict[uuid.UUID, tuple[PatientMedia, User | None]] = {}
+    unsettled: set[uuid.UUID] = set()
+    for media, user in rows:
+        if media.id not in wanted:
+            continue
+        latest.setdefault(media.user_id, (media, user))
+        if media.status == PatientMediaStatus.NEW:
+            unsettled.add(media.user_id)
+    visits = await receipt_visits(
+        session, tenant, {user_id: media.created_at for user_id, (media, _u) in latest.items()}
+    )
+    found = []
+    for user_id, (media, user) in latest.items():
+        visit = visits.get(user_id)
+        waits = visit is not None and payments.awaits_payment(tenant, visit)
+        found.append(PatientPayment(media, user, visit, user_id in unsettled or waits))
+    return found
+
+
+def _dashboard_button(text: str) -> dict[str, str] | None:
+    base = (get_settings().public_base_url or "").rstrip("/")
+    return {"text": text, "url": f"{base}/admin/#receipts"} if base.startswith("https://") else None
+
+
+def _payments_screen(found: list[PatientPayment], now: datetime, role: str) -> Screen:
+    to_check = [p for p in found if p.to_check]
+    to_book = [p for p in found if p.to_book]
+    settled = [p for p in found if p.paid and p.visit is not None]
+    refused = sum(p.receipt.status == PatientMediaStatus.UNPAID for p in found if not p.to_check)
+    lines = [f"💳 <b>To'lovlar</b> — oxirgi {PAYMENTS_WITHIN.days} kun", ""]
+    rows: list[list[dict[str, str]]] = []
+
+    def visit_time(payment: PatientPayment) -> str:
+        if payment.visit is None:
+            return "vaqt belgilanmagan"
+        return f"{payment.visit.scheduled_at.astimezone(CLINIC_TIMEZONE):%d.%m, %H:%M}"
+
+    if to_check:
+        lines.append(f"⏳ <b>Tekshirish kerak: {len(to_check)} ta</b>")
+        for number, payment in enumerate(to_check[:10], start=1):
+            lines.append(
+                f"{number}. <b>{html.escape(payment.name)}</b> · 📅 {visit_time(payment)} · "
+                f"chek {_ago(payment.receipt.created_at, now)} oldin"
+            )
+            if role in _DESK:
+                rows.append(
+                    [_btn(f"🔎 {number}. {payment.name[:24]} — chek", f"rs:{payment.short_id}")]
+                )
+        if len(to_check) > 10:
+            lines.append(f"<i>… va yana {len(to_check) - 10} ta (dashboardda)</i>")
+    else:
+        lines.append("✅ Tekshirilmagan chek yo'q.")
+    if to_book:
+        lines += ["", f"📅 <b>To'lagan, qabulga yozilmagan: {len(to_book)} ta</b>"]
+        lines += [f"• {html.escape(p.name)}" for p in to_book[:10]]
+        if len(to_book) > 10:
+            lines.append(f"<i>… va yana {len(to_book) - 10} ta (dashboardda)</i>")
+        button = _dashboard_button("📅 Dashboardda qabulga yozish")
+        if button is not None and role in _DESK:
+            rows.append([button])
+    if settled:
+        lines += ["", f"✅ <b>Tasdiqlangan: {len(settled)} ta</b>"]
+        lines += [
+            f"• {html.escape(p.name)} · 📅 {visit_time(p)}"
+            + (f" · {html.escape(p.receipt.settled_by)}" if p.receipt.settled_by else "")
+            for p in settled[:10]
+        ]
+        if len(settled) > 10:
+            lines.append(f"<i>… va yana {len(settled) - 10} ta (dashboardda)</i>")
+    if refused:
+        lines += ["", f"❌ To'lov bo'lmagan: {refused} ta"]
+    rows.append([_btn("🔄 Yangilash", "m:pay"), _btn("✖️ Yopish", "x")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+async def _payments_view(session: AsyncSession, tenant: Tenant, role: str) -> Screen:
+    now = datetime.now(UTC)
+    found = await _in_tenant(tenant, patient_payments(session, tenant, now))
+    return _payments_screen(found, now, role)
+
+
+async def _show_receipt(
+    api: BotAPI,
+    session: AsyncSession,
+    tenant: Tenant,
+    callback: dict[str, Any],
+    short_id: str,
+    chat_id: int,
+) -> None:
+    """The receipt's photo again, from the list, with the buttons that settle it."""
+    media = await _receipt_by_short_id(session, tenant, short_id)
+    if media is None:
+        await session.rollback()
+        await api.answer_callback(callback["id"], "Bu chek topilmadi")
+        return
+    photo = await session.scalar(
+        select(PatientMedia.content).where(PatientMedia.id == media.id).limit(1)
+    )
+    settled = media.status in _SETTLED
+    caption = str((media.telegram or {}).get("caption") or "")
+    if not caption:
+        patient = await session.get(User, media.user_id)
+        visit = await _in_tenant(tenant, _receipt_visit(session, tenant, media))
+        name = PatientPayment(media, patient, visit, True).name
+        when = (
+            f"{visit.scheduled_at.astimezone(CLINIC_TIMEZONE):%d.%m.%Y, %H:%M}"
+            if visit is not None
+            else "hali qabulga yozilmagan"
+        )
+        caption = (
+            f"💳 TO'LOV CHEKI -- tekshiring\n👤 {name}\n🗓 {when}\n"
+            "👇 Pul kartaga tushganini ko'rib, pastdagi tugmani bosing."
+        )
+        if not photo:
+            caption += "\n⚠️ Rasm yuklanmadi — Instagram'da ochib ko'ring."
+    text = await _in_tenant(tenant, _receipt_text(session, tenant, media)) if settled else caption
+    content_type = media.content_type or "image/jpeg"
+    # The row is let go before Telegram is spoken to: a slow upload must not
+    # keep the dashboard from settling it.
+    await session.commit()
+    await api.answer_callback(callback["id"])
+    card = await api.send_photo(
+        chat_id, photo, content_type, text, None if settled else _receipt_buttons(media)
+    )
+    if card is None or settled:
+        return
+    media = await _receipt_by_short_id(session, tenant, short_id)
+    if media is None:
+        await session.rollback()
+        return
+    kept = dict(media.telegram or {"up_to": media.created_at.isoformat()})
+    # Settled while the photo was on its way: "shown" sends the loop to it.
+    media.telegram = {
+        **kept,
+        "caption": caption,
+        "cards": [*(kept.get("cards") or []), card],
+        "shown": PatientMediaStatus.NEW,
+    }
+    await session.commit()
+
+
+async def remind_payments(
+    api: BotAPI, session: AsyncSession, tenant: Tenant, chats: list[int], now: datetime
+) -> None:
+    """A receipt nobody has looked at for half an hour, and a patient who paid
+    and has no time an hour later. Each said once, in working hours."""
+    if not _in_work_hours(tenant, now.astimezone(CLINIC_TIMEZONE)):
+        return
+    due: dict[str, PatientPayment] = {}
+    for payment in await patient_payments(session, tenant, now):
+        waited = now - payment.receipt.created_at
+        if payment.to_check and waited >= CHECK_REMINDER_AFTER:
+            due[f"{payment.short_id}:check"] = payment
+        elif payment.to_book and waited >= BOOK_REMINDER_AFTER:
+            due[f"{payment.short_id}:book"] = payment
+    told: dict[str, str] = dict(tenant.settings.get(PAYMENTS_REMINDED_KEY) or {})
+    # What has been dealt with is forgotten, so the record stays small.
+    kept = {key: at for key, at in told.items() if key in due}
+    fresh = {key: payment for key, payment in due.items() if key not in kept}
+    if fresh:
+        lines = ["🔔 <b>To'lovlar bo'yicha eslatma</b>"]
+        for kind, title in (
+            ("check", "⏳ Chek hali tekshirilmagan:"),
+            ("book", "📅 To'lagan, lekin qabulga yozilmagan:"),
+        ):
+            group = [p for key, p in fresh.items() if key.endswith(f":{kind}")]
+            if group:
+                lines += ["", title]
+                lines += [
+                    f"• <b>{html.escape(p.name)}</b> — {_ago(p.receipt.created_at, now)} oldin"
+                    for p in group[:8]
+                ]
+                if len(group) > 8:
+                    lines.append(f"… va yana {len(group) - 8} ta")
+        markup = {"inline_keyboard": [[_btn("💳 To'lovlarni ochish", "m:pay")]]}
+        if await _tell(api, chats, "\n".join(lines), markup):
+            kept.update(dict.fromkeys(fresh, now.isoformat()))
+    if kept != told:
+        await _remember(session, tenant, **{PAYMENTS_REMINDED_KEY: kept})
 
 
 async def visit_of(
@@ -2580,6 +2834,13 @@ async def morning_summary(
         lines.append(f"\n🙋 Javob kutayotgan bemor: <b>{len(health.waiting)} ta</b>")
     if health.open_leads:
         lines.append(f"📞 Bog'lanilmagan raqam: <b>{health.open_leads} ta</b>")
+    found = await patient_payments(session, tenant, now)
+    to_check = sum(p.to_check for p in found)
+    to_book = sum(p.to_book for p in found)
+    if to_check:
+        lines.append(f"💳 Tekshirilmagan to'lov cheki: <b>{to_check} ta</b>")
+    if to_book:
+        lines.append(f"📅 To'lagan, qabulga yozilmagan: <b>{to_book} ta</b>")
     if not health.bot_on:
         lines.append("\n⛔ <b>Yordamchi o'chirilgan</b>")
     if await _tell(
@@ -2588,7 +2849,8 @@ async def morning_summary(
         "\n".join(lines),
         {
             "inline_keyboard": [
-                [_btn("📋 Qabullar", f"l:{today.isoformat()}"), _btn("📞 Raqamlar", "m:leads")]
+                [_btn("📋 Qabullar", f"l:{today.isoformat()}"), _btn("📞 Raqamlar", "m:leads")],
+                *([[_btn("💳 To'lovlar", "m:pay")]] if to_check or to_book else []),
             ]
         },
     ):
@@ -2643,7 +2905,13 @@ async def watch(api: BotAPI, session: AsyncSession, tenant: Tenant) -> None:
     if not chats:
         return
     now = datetime.now(UTC)
-    for check in (morning_summary, evening_summary, escalate_waiting, watch_assistant):
+    for check in (
+        morning_summary,
+        evening_summary,
+        escalate_waiting,
+        remind_payments,
+        watch_assistant,
+    ):
         try:
             await check(api, session, tenant, chats, now)
         except Exception:  # noqa: BLE001 - see above

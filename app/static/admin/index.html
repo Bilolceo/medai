@@ -284,6 +284,9 @@
   .seg button[aria-pressed="true"] .seg-n { background: color-mix(in srgb, var(--nav-on-ink) 18%, transparent); color: var(--nav-on-ink); }
 
   /* Status words: a dot and a tinted capsule. */
+  .pay-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 44px; margin: 0 0 14px; padding: 10px 16px; border: 1px solid var(--warn-line); border-radius: 12px; background: var(--warn-soft); color: var(--warn); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+  .pay-bar[hidden] { display: none; }
+  .pay-bar span { white-space: nowrap; font-weight: 600; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; height: 26px; padding: 0 11px; border-radius: var(--r-pill); background: var(--panel-2); color: var(--ink-2); white-space: nowrap; text-transform: none; }
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .pill.ok { background: var(--good-soft); color: var(--good); }
@@ -1231,6 +1234,8 @@
 
 <main>
 
+  <button type="button" class="pay-bar" id="payBar" hidden><b id="payBarText"></b><span>Ko'rish →</span></button>
+
   <section id="tab-home">
     <div class="home-hero">
       <div class="home-hero-text">
@@ -1393,6 +1398,13 @@
       <input type="search" id="receiptSearch" class="tb-search" placeholder="Ism, @username yoki telefon" aria-label="Qidirish">
       <span class="tb-spacer"></span>
       <span class="media-summary" id="receiptSummary"></span>
+    </div>
+    <div class="seg" role="group" aria-label="To'lov holati" id="receiptScope" style="margin:0 0 12px">
+      <button type="button" data-scope="all" aria-pressed="true">Hammasi</button>
+      <button type="button" data-scope="check" aria-pressed="false">Tekshirish kerak <span class="seg-n" hidden></span></button>
+      <button type="button" data-scope="book" aria-pressed="false" title="To'lovi tasdiqlangan, qabul vaqti hali belgilanmagan">Qabulga yozish kerak <span class="seg-n" hidden></span></button>
+      <button type="button" data-scope="paid" aria-pressed="false">To'lov qilganlar</button>
+      <button type="button" data-scope="unpaid" aria-pressed="false">To'lov bo'lmagan</button>
     </div>
     <p class="muted" style="margin:0 0 12px">Karta raqami berilgandan keyin 3 kun ichida bemor yuborgan rasmlar. Bot to'lovni tekshirmaydi: summani va kartani shu yerda solishtiring.</p>
     <div class="media-list" id="receiptList"></div>
@@ -3936,10 +3948,54 @@ function updateReceiptsBadge(patients) {
   badge.hidden = !unseen;
 }
 
+// What is left to do about a patient's payment -- the same rule the doctor's
+// Telegram list goes by (doctor_telegram.PatientPayment).
+function paymentState(p) {
+  if (p.unseen || (p.visit && p.visit.awaits_payment)) return "check";
+  if (receiptPaid(p)) return p.visit ? "paid" : "book";
+  return receiptUnpaid(p) ? "unpaid" : "seen";
+}
+
+// The last look at the payments, by patient: what is new since is said aloud.
+let PAYMENTS_SEEN = null;
+function announcePayments(patients) {
+  const count = (state) => patients.filter((p) => paymentState(p) === state).length;
+  const check = count("check"), book = count("book");
+  document.getElementById("payBarText").textContent = [
+    check ? `💳 ${check} ta to'lov cheki tekshirish kutyapti` : null,
+    book ? `📅 ${book} bemor to'lagan, qabulga yozilmagan` : null].filter(Boolean).join(" · ");
+  document.getElementById("payBar").dataset.count = String(check + book);
+  document.body.dataset.payments = check ? String(check) : "";
+  showPayBar();
+  const before = PAYMENTS_SEEN;
+  PAYMENTS_SEEN = new Map(patients.map((p) => [p.user_id, { at: p.last_at, state: paymentState(p) }]));
+  // The first look after opening the page is not news.
+  if (!before) return;
+  const news = [];
+  for (const p of patients) {
+    const was = before.get(p.user_id), state = paymentState(p);
+    if (state === "check" && p.unseen && (!was || was.at !== p.last_at)) news.push(`💳 Yangi to'lov cheki: ${patientTitle(p)}`);
+    else if (was && was.state === "check" && state !== "check" && p.items[0].settled_by && p.items[0].settled_by !== ME_NAME) {
+      if (receiptPaid(p)) news.push(`✅ To'lov tasdiqlandi: ${patientTitle(p)} — ${p.items[0].settled_by}`);
+      else if (receiptUnpaid(p)) news.push(`❌ To'lov bo'lmagan: ${patientTitle(p)} — ${p.items[0].settled_by}`);
+    }
+  }
+  if (news.length) toast(news.length > 2 ? `💳 To'lovlarda ${news.length} ta yangilik` : news.join(" · "));
+}
+function showPayBar() {
+  const bar = document.getElementById("payBar");
+  bar.hidden = !Number(bar.dataset.count || 0) || !tabButton("receipts") || !document.getElementById("tab-receipts").hidden;
+}
+document.getElementById("payBar").addEventListener("click", () => showTab("receipts").catch((e) => toast(e.message, true)));
+
+async function refreshPayments() {
+  announcePayments(await api("/media?receipts=true&days=14"));
+}
+
 async function refreshMediaBadge() {
   try {
     const [rows, receipts] = await Promise.all([
-      api("/media?only_unseen=true"), api("/media?receipts=true&only_unseen=true")]);
+      api("/media?only_unseen=true"), api("/media?receipts=true&only_unseen=true"), refreshPayments()]);
     updateMediaBadge(rows.reduce((n, p) => n + p.unseen, 0));
     updateReceiptsBadge(receipts);
   } catch (_) {
@@ -4006,6 +4062,18 @@ function renderMedia() {
 // "To'lov cheklari": the photos sent after the card -- the same cards and the
 // same lightbox as the photo screen, receipts only, newest first.
 let RECEIPTS = [];
+let RECEIPT_SCOPE = "all";
+for (const b of document.querySelectorAll("#receiptScope button")) {
+  b.addEventListener("click", () => {
+    RECEIPT_SCOPE = b.dataset.scope;
+    renderReceipts();
+  });
+}
+// Whoever has paid is on "To'lov qilganlar", booked or not.
+function inReceiptScope(p, scope) {
+  const state = paymentState(p);
+  return scope === "all" || state === scope || (scope === "paid" && state === "book");
+}
 
 async function loadReceipts(quiet) {
   const params = new URLSearchParams({ receipts: "true" });
@@ -4028,7 +4096,20 @@ function renderReceipts() {
       "Bemor karta raqamidan keyin chek yuborsa, shu yerda paydo bo'ladi"));
     return;
   }
-  list.replaceChildren(...RECEIPTS.map((p) => {
+  for (const b of document.querySelectorAll("#receiptScope button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.scope === RECEIPT_SCOPE));
+    const n = b.querySelector(".seg-n");
+    if (!n) continue;
+    const count = RECEIPTS.filter((p) => inReceiptScope(p, b.dataset.scope)).length;
+    n.textContent = String(count);
+    n.hidden = !count;
+  }
+  const visible = RECEIPTS.filter((p) => inReceiptScope(p, RECEIPT_SCOPE));
+  if (!visible.length) {
+    list.replaceChildren(emptyState("image", "Bu bo'limda hech kim yo'q", "Boshqa bo'limni tanlang"));
+    return;
+  }
+  list.replaceChildren(...visible.map((p) => {
     const shown = p.items.slice(0, 6);
     const hidden = p.items.length - shown.length;
     const sub = [p.username ? "@" + p.username : null, p.phone].filter(Boolean).join(" · ");
@@ -4038,7 +4119,7 @@ function renderReceipts() {
         el("div", { class: "media-who" }, el("b", {}, patientTitle(p)), el("span", {}, sub || "Instagram bemori")),
         p.unseen ? el("span", { class: "pill bad" }, `${p.unseen} yangi`)
           : receiptUnpaid(p) ? el("span", { class: "pill bad", title: settledBy(p) }, "to'lov bo'lmagan")
-          : receiptPaid(p) ? el("span", { class: "pill ok", title: settledBy(p) }, "✓ to'lov tasdiqlangan")
+          : receiptPaid(p) ? el("span", { class: "pill ok", title: settledBy(p) }, "✓ to'langan")
           : el("span", { class: "pill ok" }, "✓ ko'rilgan")),
       el("div", { class: "media-thumbs" },
         shown.map((item, index) => mediaThumb(p, item, index, index === shown.length - 1 && hidden > 0 ? hidden : 0))),
@@ -4215,8 +4296,14 @@ document.getElementById("mediaUnseen").addEventListener("change", () => {
 refreshMediaBadge();
 // Only while the tab is in front: a dashboard left open all night in a
 // background tab asked the server every 30 seconds for nobody.
+let HIDDEN_LOOKS = 0;
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden) {
+    // Behind another tab only the payments are asked for, every fifth time:
+    // the tab's own title then says a receipt has come.
+    if (++HIDDEN_LOOKS % 5 === 0 && canManage()) refreshPayments().catch(() => {});
+    return;
+  }
   refreshMediaBadge();
   // A payment settled on Telegram shows on the open screen by itself.
   if (!document.getElementById("tab-receipts").hidden) loadReceipts(true).catch(() => {});
@@ -4792,6 +4879,7 @@ function showTab(tab) {
   // tab is an ordinary scrolling page and wants its bottom padding back.
   document.body.classList.toggle("chat-open", name === "chats" && CURRENT_CHAT !== null);
   writeLocation(name, name === "chats" ? CURRENT_CHAT : null);
+  showPayBar();
   // Live refresh belongs to the conversations tab alone.
   if (name === "chats") scheduleChatPoll();
   else stopChatPolling();
@@ -4894,8 +4982,10 @@ document.getElementById("staffForm").addEventListener("submit", async (e) => {
     const label = active.querySelector(".nav-label");
     title.textContent = label ? label.textContent : active.textContent;
     sub.textContent = SUBTITLES[active.dataset.tab] || "";
-    document.title = `${title.textContent} · ${BRAND_TITLE}`;
+    const waiting = document.body.dataset.payments;
+    document.title = `${waiting ? `(💳 ${waiting}) ` : ""}${title.textContent} · ${BRAND_TITLE}`;
   }
+  new MutationObserver(syncHeader).observe(document.body, { attributes: true, attributeFilter: ["data-payments"] });
   new MutationObserver(syncHeader).observe(tabs, { subtree: true, attributes: true, attributeFilter: ["aria-selected"] });
   syncHeader();
 
