@@ -42,11 +42,16 @@ INTAKE = {
         r"|қаердансиз|қаерликсиз|қайси (?:шаҳар|вилоят)дан|қаерда яшайсиз|откуда вы|где вы живёте"
     ),
     "since": re.compile(
-        r"(?i)qachondan beri|qancha vaqtdan beri|қачондан бери|қанча вақтдан бери|как давно"
+        r"(?i)qachondan beri|qancha vaqtdan beri|қачондан бери|қанча вақтдан бери|качантан бери"
+        r"|как давно|давно (?:это|у вас|началось|беспокоит)|с какого времени|когда"
+        r" (?:это )?началось"
     ),
     "treated": re.compile(
         r"(?i)davolanganmisiz|ko.rsatganmisiz|ko.ringanmisiz|даволанганмисиз|кўрсатганмисиз"
         r"|кўринганмисиз|лечились|лечили\b"
+        r"|dori\w* ichganmisiz|davolanish olganmisiz|дори\w* ичганмисиз|даволаниш олганмисиз"
+        r"|обращались|(?:что-то|лекарств\w*|препарат\w*) принимали"
+        r"|принимали (?:ли|лекарств|препарат)"
         # Its words for a size question (size_or_implant).
         r"|erek[ts]\w*\s+(?:bilan\s+)?(?:bog.liq\s+)?muammo\w*\s+(?:yo.qmi|bormi)"
         r"|эрекц\w*\s+(?:билан\s+)?(?:бо[ғг]ли[қк]\s+)?муаммо\w*\s+(?:й[ўу][қк]ми|борми)"

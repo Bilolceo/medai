@@ -13,8 +13,9 @@ left:
                       the introduction, the visit and its time said once,
                       with its day, never "booked" before it is, no early
                       reassurance, one "Tushunarli", no call promised "now", no
-                      operation called harmless,
+                      operation called harmless, no cure promised,
                       his private life no illness, "does it harm?" answered,
+                      no "the doctor will tell" before the anamnesis is over,
                       no payment nag, a minor's parent, the Cyrillic tidied,
                       the right address in its own bubble, no line of
                       the last reply said again to a bare answer;
@@ -70,6 +71,8 @@ from app.services.agent.contact import (
     no_refused_number,
     number_when_asked,
 )
+from app.services.agent.early_deferral import put_off_note, questions_before_the_doctor
+from app.services.agent.far_place import far_told_of_online, infertility_at_the_clinic
 from app.services.agent.model import (
     SCRIPT_NAMES,
     Answer,
@@ -95,13 +98,20 @@ from app.services.agent.payment import (
     card_prices,
     drop_payment_nag,
     no_booking_before_the_receipt,
+    no_card_number_before_a_time,
     no_card_number_to_a_complaint,
     no_card_number_with_operation,
     price_problems,
     with_card,
 )
 from app.services.agent.private_life import not_an_illness, private_note, told_privately
-from app.services.agent.promises import NOBODY_CALLED, answers_harm, no_call_now, no_harmless
+from app.services.agent.promises import (
+    NOBODY_CALLED,
+    answers_harm,
+    no_call_now,
+    no_cure_promised,
+    no_harmless,
+)
 from app.services.agent.safety import (
     COMPLAINT_ABOUT_US,
     EMERGENCY_SAID,
@@ -250,6 +260,8 @@ def _turn(
     intake, second = this_patient(turns, user_message)
     system += size_or_implant.note(intake, user_message, second)
     system += weight_gain.note(turns, user_message, script)
+    if not second:
+        system += put_off_note(intake, own, user_message)
     return Turn(
         profile=profile,
         user_message=user_message,
@@ -389,6 +401,16 @@ def _ask_now(step: str | None, turn: Turn) -> str:
     )
 
 
+def _uzbek_to_a_russian(answer: Answer, turn: Turn) -> bool:
+    """A Russian message answered in Uzbek Cyrillic: the alphabet is right, the
+    language is not ("Вы вообще отвечаете?!", model check, 2026-12-24)."""
+    return (
+        turn.script == "ru"
+        and language.plainly_russian(turn.user_message)
+        and any(language.uzbek_cyrillic(m) for m in answer.messages)
+    )
+
+
 async def _alphabet(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer:
     """3. The patient's alphabet: a reply in the other one -- or one bubble
     of it -- is written again, once; Cyrillic still in Latin is put in
@@ -400,6 +422,7 @@ async def _alphabet(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer
     if not (
         (wrote and wrote != script and {script, wrote} != {"uz-cyrl", "ru"})
         or foreign_bubbles(answer, script)
+        or _uzbek_to_a_russian(answer, turn)
     ):
         return answer
     logger.warning("agent_wrong_script", extra={"want": script, "got": wrote})
@@ -415,6 +438,7 @@ async def _alphabet(provider: LLMProvider, turn: Turn, answer: Answer) -> Answer
         and again.messages
         and language.clear_script(" ".join(again.messages)) in (None, script)
         and not foreign_bubbles(again, script)
+        and not _uzbek_to_a_russian(again, turn)
     ):
         return again
     if script == "uz-cyrl":
@@ -452,12 +476,20 @@ def _text(answer: Answer, turn: Turn) -> None:
     one_acknowledgement(answer)
     no_call_now(answer)
     no_harmless(answer, turn.script)
+    no_cure_promised(answer, turn.script)
     not_an_illness(answer, turn.history, turn.user_message, turn.script)
     weight_gain.keep_to_it(answer, turn.history, turn.user_message, turn.script)
     answers_harm(answer, turn.own, turn.user_message, turn.script)
+    if not (turn.second or turn.emergency or turn.contact):
+        questions_before_the_doctor(answer, turn.intake, turn.own, turn.user_message, turn.script)
     no_refused_number(answer, turn.script)
     drop_payment_nag(answer, turn.own, turn.user_message)
     minor_with_parent(answer, turn.history, turn.own, turn.user_message, turn.script)
+    if not (turn.second or turn.emergency or turn.contact):
+        far_told_of_online(answer, turn.history, turn.own, turn.user_message, turn.script)
+        infertility_at_the_clinic(answer, turn.history, turn.user_message, turn.script)
+    # Before the Latin is put in Cyrillic: "📎 day" went out as "📎 дай".
+    answer.messages = [m for m in (without_card_text(m, turn.script) for m in answer.messages) if m]
     if turn.script == "ru":
         answer.messages = [re.sub(r"(?i)\bso['‘ʻ’`]m\b|\bсўм\b", "сум", m) for m in answer.messages]
     elif turn.script == "uz-cyrl":
@@ -615,6 +647,7 @@ def _cards_and_payment(answer: Answer, turn: Turn) -> None:
     no_card_number_with_operation(answer, turn.user_message)
     no_card_number_to_a_complaint(answer, turn.user_message)
     card_only_with_a_booking(answer, turn.user_message)
+    no_card_number_before_a_time(answer, turn.own, turn.user_message, turn.script)
     # A complaint comes first: its card number is gone already, and somebody
     # angry about their money is not invited to another consultation.
     complains = COMPLAINT_ABOUT_US.search(turn.user_message)

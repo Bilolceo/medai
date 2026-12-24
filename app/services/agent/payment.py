@@ -9,7 +9,13 @@ from functools import lru_cache
 from app.rag.llm import ChatMessage
 from app.services import phone_check, price_guard
 from app.services.agent.model import Answer, load_profile
-from app.services.agent.patterns import A_TIME, CARD_NUMBER, PROMISES_BOOKING, times_in
+from app.services.agent.patterns import (
+    A_TIME,
+    CARD_NUMBER,
+    INVITE,
+    PROMISES_BOOKING,
+    times_in,
+)
 from app.services.agent.safety import COMPLAINT_ABOUT_US
 
 # "o'ttiz million so'm", "тўрт миллион беш юз минг": a sum in words, which the
@@ -121,6 +127,42 @@ def card_only_with_a_booking(answer: "Answer", user_message: str) -> None:
     ):
         return
     _strip_card_numbers(answer)
+
+
+_COMING = {
+    "uz-latn": "Klinikaga kela olasizmi?",
+    "uz-cyrl": "Клиникага кела оласизми?",
+    "ru": "Сможете прийти в клинику?",
+}
+
+
+def no_card_number_before_a_time(
+    answer: Answer, own: Sequence[str], user_message: str, script: str | None
+) -> None:
+    """ "Narxi qancha?" to the clinic invitation got the card number and "chek
+    yuborsangiz, yozib qo'yaman" with no time agreed (model check, 2026-12-24):
+    the price, and the invitation asked again."""
+    text = " ".join(answer.messages)
+    if not CARD_NUMBER.search(text) or answer.lead is not None:
+        return
+    if _ABOUT_PAYMENT.search(user_message) or not price_guard.asks_price(user_message, []):
+        return
+    if any(A_TIME.search(t) for t in [text, user_message, *own]):
+        return
+    kept = []
+    for message in answer.messages:
+        rest = " ".join(
+            x
+            for x in re.split(r"(?<=[.!?])\s+", message)
+            if not (CARD_NUMBER.search(x) or _ASKS_RECEIPT.search(x))
+        ).strip()
+        if rest:
+            kept.append(rest)
+    if not kept:
+        return
+    if not any("?" in m for m in kept) and own and INVITE.search(own[-1]):
+        kept.append(_COMING.get(script or "uz-latn", _COMING["uz-latn"]))
+    answer.messages = kept
 
 
 def _strip_card_numbers(answer: "Answer") -> None:

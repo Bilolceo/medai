@@ -110,7 +110,10 @@ def latin_slips_to_cyrillic(text: str) -> str:
 
 # The model writing the card into the text ("📎 op:denervatsiya"): the card
 # goes as a picture, its id or caption never as words.
-_CARD_IN_TEXT = re.compile(r"(?m)^[ \t]*📎.*$|\bop:[\w-]+")
+# "165 000 сўм. 📎 day" in the middle of a line too (model check, 2026-12-24).
+_CARD_IN_TEXT = re.compile(
+    r"(?m)^[ \t]*📎.*$|[ \t]*📎[ \t]*(?:op:[\w-]+|(?:day|evening|sport)\b)?|\bop:[\w-]+"
+)
 
 # "op:varikosele — 4 500 000 so'm" was sent as "— 4 500 000 so'm" (live,
 # 2026-12-17): an id in front of its price is the operation's name there.

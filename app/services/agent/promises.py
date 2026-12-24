@@ -34,9 +34,11 @@ NOBODY_CALLED = re.compile(
 # check, 2026-12-17): the doctor never said so, and no operation is harmless.
 _NO_HARM = re.compile(
     r"(?i)\b(?:zarar|xavf(?!s)|asorat|зарар|хавф(?!с)|асорат)\w*[^.!?]{0,40}"
-    r"\b(?:bo.lmaydi|yo.q|qilmaydi|keltirmaydi|бўлмайди|йўқ|қилмайди|келтирмайди)\b"
+    r"\b(?:bo.lmaydi|yo.q|emas|qilmaydi|keltirmaydi|бўлмайди|йўқ|эмас|қилмайди|келтирмайди)\b"
     r"|\b(?:zararsiz|xavfsiz|безарар|зарарсиз|хавфсиз)\b"
     r"|\b(?:вреда|риска|осложнений|последствий)\s+(?:нет|не\b)|\bбезопасн|\bбезвредн"
+    # "Farzandlarga o'zi yuqmaydi" of chlamydia (model check, 2026-12-24).
+    r"|\b(?:yuqmaydi|юқмайди|юкмайди|не переда[её]тся)\b"
 )
 # "Uy sharoitida xavfsiz usul yo'q" warns, it does not promise (model check,
 # 2026-12-17: taken out, and the question was left unanswered).
@@ -63,6 +65,45 @@ def no_harmless(answer: Answer, script: str | None) -> None:
         for sentence in re.split(r"(?<=[.!?])(?=\s)", message):
             harmless = _NO_HARM.search(sentence) and not _NOT_SAFE.search(sentence)
             if not harmless or sentence.rstrip().endswith("?"):
+                kept.append(sentence)
+            elif not said:
+                kept.append((" " if kept else "") + line)
+                said = True
+        if "".join(kept).strip():
+            messages.append("".join(kept).strip())
+    answer.messages = messages
+
+
+# "Простатит давоси борми" got "Давоси бор", "простатит лечится?" got "Да,
+# простатит лечится" (model check, 2026-12-24). Whether it is cured the doctor
+# says; "Bunday holatlar doktorda davolanadi" is his own line and stays.
+_CURED = re.compile(
+    r"(?i)\b(?:davosi|iloji|давоси|иложи)\s+(?:ham\s+|ҳам\s+)?(?:bor|mavjud|бор|мавжуд)\b"
+    r"|\b(?:to.liq|butunlay|тўлиқ|бутунлай)\s+(?:davolan|tuzal|даволан|тузал)\w*"
+    r"|\b(?:davolanadi|davolasa bo.ladi|tuzaladi|даволанади|даволаса бўлади|тузалади)\b"
+    r"|\b(?:лечится|излечим\w*|вылечивается|можно вылечить|подда[её]тся лечению)\b"
+)
+# His own reassurance, "Bunday holatlar (doktorda) davolanadi", included.
+_AT_THE_DOCTORS = re.compile(r"(?i)\b(?:doktor|доктор|врач)\w*|bunday holatlar|бундай ҳолатлар")
+_DOCTOR_WILL_SEE = {
+    "uz-latn": "Buni doktor ko'rikda sizni ko'rib aytadi.",
+    "uz-cyrl": "Буни доктор кўрикда сизни кўриб айтади.",
+    "ru": "Это врач скажет на осмотре, когда посмотрит вас.",
+}
+
+
+def no_cure_promised(answer: Answer, script: str | None) -> None:
+    line = _DOCTOR_WILL_SEE.get(script or "uz-latn", _DOCTOR_WILL_SEE["uz-latn"])
+    said = line in " ".join(answer.messages)
+    messages = []
+    for message in answer.messages:
+        kept = []
+        for sentence in re.split(r"(?<=[.!?])(?=\s)", message):
+            if (
+                not _CURED.search(sentence)
+                or _AT_THE_DOCTORS.search(sentence)
+                or sentence.rstrip().endswith("?")
+            ):
                 kept.append(sentence)
             elif not said:
                 kept.append((" " if kept else "") + line)

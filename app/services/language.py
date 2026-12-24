@@ -111,6 +111,10 @@ def _cyrillic_is_clear(lowered: str) -> bool:
     if any(letter in lowered for letter in _UZBEK_CYRILLIC):
         return True
     uzbek, russian = _cyrillic_scores(lowered)
+    if russian == 1 and not uzbek and len(_WORD.findall(lowered)) == 1:
+        # One word with a "ы" or a Russian ending is no switch: "Сырдаре", the
+        # place, turned an Uzbek conversation Russian (model check, 2026-12-24).
+        return False
     return uzbek != russian
 
 
@@ -152,6 +156,21 @@ def _latin_language(lowered: str) -> tuple[str, bool]:
     if uzbek or _UZBEK_LATIN_MARKS.search(lowered):
         return "uz-latn", True
     return "uz-latn", False
+
+
+def plainly_russian(message: str) -> bool:
+    """Two common Russian words or more and nothing Uzbek -- not a Kyrgyz
+    patient's "Кыргызстан, Джалал-Абад", which only looks Russian by its "ы"."""
+    uzbek, russian = _cyrillic_scores(message.lower())
+    words = _WORD.findall(message.lower())
+    return not uzbek and russian >= 4 and sum(w in _RUSSIAN_WORDS for w in words) >= 2
+
+
+def uzbek_cyrillic(message: str) -> bool:
+    """Plainly Uzbek: two words or more with a letter Russian does not have.
+    "сўм" and a name in a Russian sentence are not that."""
+    words = [w for w in _WORD.findall(message.lower()) if w != "сўм"]
+    return sum(1 for w in words if _UZBEK_CYRILLIC & set(w)) >= 2
 
 
 def reply_script(user_message: str) -> str:

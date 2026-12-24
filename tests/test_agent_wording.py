@@ -150,10 +150,10 @@ async def test_tushunarli_once_per_reply() -> None:
                 "Tushunarli. Bunday holatlar doktorda ko'riladi.",
                 "Kela olasizmi?",
             ],
-            "known": {"name": "Dilshod", "place": "Namangan", "visit": None},
+            "known": {"name": "Dilshod", "place": "Toshkent", "visit": None},
         }
     )
-    answer = await answer_to(model, "Namangandan")
+    answer = await answer_to(model, "Toshkentdan")
     assert answer is not None and answer.messages == [
         "Tushunarli. Sababi irsiy bo'lishi mumkin.",
         "Bunday holatlar doktorda ko'riladi.",
