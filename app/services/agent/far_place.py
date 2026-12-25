@@ -30,9 +30,11 @@ _FAR = re.compile(
     r"|таджикистан|турция|туркия|корея|чет эл)"
 )
 # The first visit is at the clinic, however far they live (rules, step 7a).
-# "Farzandlarga zarari bormi?" is neither.
+# "Farzandlarga zarari bormi?" is neither. "5 йл болди фарзантли болмадим" is
+# (live, 2026-12-24: missed, and the paid evening online call was sold to him).
 _INFERTILE = re.compile(
-    r"(?i)(?:farzand|фарзанд)\w*\s+(?:ko.r|bo.lma|yo.q|к[ўу]р|б[ўу]лма|й[ўу][қк])"
+    r"(?i)(?:farzan[dt]|фарзан[дт])\w*\s+(?:k[o\u02bb'‘’`]*r|b[o\u02bb'‘’`]*lma|y[o\u02bb'‘’`]*q"
+    r"|к[ўуо]р|б[ўуо]лма|й[ўуо]?[қк])"
     r"|bepusht|бепушт|azoosperm|азоосперм|spermogram|спермограм|бесплод"
 )
 _CHILD = re.compile(
@@ -68,6 +70,15 @@ def lives_far(patient: Sequence[str]) -> bool:
     return False
 
 
+# The reply already says the first visit has to be at the clinic: naming
+# online after it says the opposite in the next sentence (live, 2026-12-24).
+_CLINIC_ONLY = re.compile(
+    r"(?i)birinchi (?:ko.rik|marta)[^.!?]{0,40}klinikada"
+    r"|биринчи (?:кўрик|марта)[^.!?]{0,40}клиникада"
+    r"|первый осмотр[^.!?]{0,30}в клинике"
+)
+
+
 def far_told_of_online(
     answer: Answer,
     history: Sequence[ChatMessage] | None,
@@ -85,6 +96,7 @@ def far_told_of_online(
         or answer.lead is not None
         or A_TIME.search(text)
         or any(_ONLINE.search(t) for t in [text, *own])
+        or _CLINIC_ONLY.search(text)
         or any(INVITE.search(t) and "?" in t for t in own)
         or not lives_far(patient)
         or any(

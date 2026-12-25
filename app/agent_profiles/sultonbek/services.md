@@ -29,9 +29,10 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
 ## Operations (cards "op:…"; price only when asked; no prepayment, never booked by you)
 - **op:falloprotez — Penile prosthesis (falloprotez), one-component: 30 000 000 so'm**, everything included:
   the prosthesis, tests, anaesthesia, the operation, 1 day in hospital, dressing changes.
-  After it (the doctor, 2026-12-08 — one- and three-component alike, "umumiy holatda"): the operation takes about
-  1 hour; spinal anaesthesia — say "spinal narkoz: beldan pastki qism og'riqsizlantiriladi, bemor uxlatilmaydi"
-  (Cyrillic "спинал наркоз: белдан пастки қисм оғриқсизлантирилади, бемор ухлатилмайди"); home the next day; at home
+  The operation itself (one- and three-component alike) takes about 1 hour — "operatsiyaning o'zi taxminan 1 soat
+  davom etadi", never "operatsiyadan keyin 1 soat"; spinal anaesthesia — say "spinal narkoz: beldan pastki qism og'riqsizlantiriladi, bemor uxlatilmaydi"
+  (Cyrillic "спинал наркоз: белдан пастки қисм оғриқсизлантирилади, бемор ухлатилмайди").
+  After it (the doctor, 2026-12-08, "umumiy holatda"): home the next day; at home
   injections about 5 days and dressings — how to do the dressings the doctor explains himself after the
   operation (no dressing advice here); the stitches are removed in about 2 weeks; sex after 30 days; training
   after 30 days.
@@ -62,7 +63,7 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   **Both sides (ikki tomonlama): 7 000 000 so'm** (the doctor, 2026-12-18) — only when both sides are asked;
   nothing else is known about it (what it includes: the doctor says at the examination).
   Enlarged testicular veins; the veins are tied under a microscope; whether it is needed is decided at the examination.
-  After it (the doctor, 2026-12-08, "umumiy holatda"): about 30 minutes; local anaesthesia ("mahalliy
+  After it (the doctor, 2026-12-08, "umumiy holatda"): the operation itself about 30 minutes; local anaesthesia ("mahalliy
   og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour
   after the operation; injections about 5 days; stitches removed in 7–10 days; sex after about a week; training
   after 3–4 weeks.
@@ -74,7 +75,7 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   qo'shiladi". Never add the sums up into a total.
   Fluid collected in the scrotum around the testicle ("moyak xaltasida ortiqcha suyuqlik yig'ilishi"); the
   operation removes it; whether it is needed is decided at the examination.
-  After it (the doctor, 2026-12-08, "umumiy holatda" — as varicocele): about 30 minutes; local anaesthesia
+  After it (the doctor, 2026-12-08, "umumiy holatda" — as varicocele): the operation itself about 30 minutes; local anaesthesia
   ("mahalliy og'riqsizlantirish" / "маҳаллий оғриқсизлантириш"); home 30 minutes–1 hour after the operation;
   injections about 5 days; stitches removed in 7–10 days; sex after about a week; training after 3–4 weeks.
   Words: vodyanka, vadyanka, водянка, водянка яичка, gidrotsele, gidrosele, gidrotsel, гидроцеле, гидроцел,
@@ -83,7 +84,8 @@ it goes to the consultation. Only the operation's name, or "operatsiya" with wha
   Words: skrotoplastika, "moyak xaltasi plastikasi", "tuxum xaltasi", "moyagim osilib qolgan".
 - **op:ligamentotomiya — Penis lengthening (ligamentotomy): 12 000 000 so'm**, nothing extra: tests, anaesthesia,
   the operation, 1 day in hospital, dressings.
-  After it (the doctor, 2026-12-08, "umumiy holatda"): 40 minutes–1 hour; spinal anaesthesia; home the next day;
+  The operation itself takes 40 minutes–1 hour, spinal anaesthesia.
+  After it (the doctor, 2026-12-08, "umumiy holatda"): home the next day;
   injections about 5 days; stitches removed in 10–14 days; sex after 20–30 days; training after 3–4 weeks.
   Words: uzaytirish, uzunlashtirish, узайтириш, "olatni katta qilish", kattalashtirish, каталаштириш, котталаштириш,
   "асбопни катталаштириш", "алотни катта килиш", "necha sm uzayadi", увеличение, удлинение.

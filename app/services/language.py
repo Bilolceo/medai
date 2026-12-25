@@ -262,12 +262,15 @@ def _is_cyrillic(script: str) -> bool:
 # and their Latin once had a patient writing Cyrillic answered in Latin.
 # See app.services.message_labels.
 _COMMENT_PREFIX = re.compile(r"^\s*💬\s*Izoh:\s*")
+_LINK = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
 
 
 def _patient_words(message: str) -> str:
     if message_labels.is_label(message):
         return ""
-    return _COMMENT_PREFIX.sub("", message)
+    # A pasted link is not the patient writing Latin: a reel's address, then
+    # "Шуни", had a Cyrillic chat closed in Latin (live, 2026-12-25).
+    return _LINK.sub(" ", _COMMENT_PREFIX.sub("", message))
 
 
 # Latin words a reply in Cyrillic may still carry as they are: service
