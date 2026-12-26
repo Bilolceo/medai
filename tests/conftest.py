@@ -178,7 +178,8 @@ async def db_session() -> AsyncIterator[AsyncSession]:
 
 # Dedicated Redis DB index for tests — never db 0 (dev/prod), so a blanket
 # flushdb() before/after each test can't ever touch real data.
-TEST_REDIS_URL = "redis://localhost:6379/15"
+# Parallel runs each name their own database, or they wipe each other.
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 
 
 @pytest.fixture

@@ -116,8 +116,9 @@ class CommentValue(BaseModel):
     text: str | None = None
     media: CommentMedia | None = None
     # Instagram sends the comment's author here; a reply to another comment
-    # also carries parent_id, which is left alone -- answering a thread the
-    # clinic is not part of would be talking over somebody.
+    # also carries parent_id, which is left alone unless it names the clinic
+    # -- answering a thread the clinic is not part of would be talking over
+    # somebody (app.services.comments.sort_comment).
     parent_id: str | None = None
     from_: CommentFrom | None = Field(default=None, alias="from")
 
@@ -739,6 +740,7 @@ async def _handle_comment(
         value.from_.username if value.from_ else None,
         value.text,
         media_id=value.media.id if value.media else None,
+        in_thread=value.parent_id is not None,
     )
 
 

@@ -46,12 +46,18 @@ from app.models.patient_media import PatientMedia
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.rag.embeddings import EmbeddingProvider
-from app.rag.llm import LLMProvider, get_comment_llm_provider, get_llm_provider
+from app.rag.llm import (
+    LLMProvider,
+    get_comment_llm_provider,
+    get_llm_provider,
+    get_reader_llm_provider,
+)
 from app.repositories.channel import ChannelRepository
 from app.repositories.conversation import ConversationRepository
 from app.repositories.user import UserRepository
 from app.services import (
     booking_offer,
+    bubbles,
     callbacks,
     clinic_echoes,
     comments,
@@ -67,8 +73,10 @@ from app.services import (
     weekly_report,
 )
 from app.services.admin_commands import handle_instruction, is_admin, parse_rule
-from app.services.answer import generate_answer
+from app.services.agent import introduction
+from app.services.answer import agent_profile, generate_answer
 from app.services.appointment import CLINIC_TIMEZONE
+from app.services.booking import extract as extract_booking
 from app.services.complaints import patient_words
 from app.services.conversation import (
     context_for_reply,
@@ -85,6 +93,7 @@ from app.services.debounce import (
     restore_batch,
 )
 from app.services.delivery import send_reply
+from app.services.idempotency import claim_event
 from app.services.profile import ensure_instagram_username
 from app.services.reminders import send_due_reminders
 from app.services.review import review_window_start, run_review
@@ -1732,6 +1741,21 @@ async def answer_voice_note(
         reset_current_tenant(token)
 
 
+# The clinic's own handle per account, asked of Instagram once per process.
+_own_usernames: dict[str, str] = {}
+
+
+async def _own_username(
+    instagram: InstagramClient, access_token: str, account_id: str
+) -> str | None:
+    if account_id not in _own_usernames:
+        with suppress(Exception):
+            found = await instagram.fetch_username(access_token=access_token, igsid=account_id)
+            if found:
+                _own_usernames[account_id] = found
+    return _own_usernames.get(account_id)
+
+
 async def answer_comment(
     ctx: dict[str, Any],
     tenant_id: str,
@@ -1746,13 +1770,15 @@ async def answer_comment(
     llm_provider: LLMProvider | None = None,
     client: InstagramClient | None = None,
     media_id: str | None = None,
+    in_thread: bool = False,
 ) -> None:
     """ARQ job: answer a comment in Direct, and say so under the comment.
 
     The real answer goes to the writer's inbox -- a comment thread is a
     public place, and a patient's question is not. The public reply is one
     line telling them (and everyone reading) that it has been answered there.
-    A comment of only emoji gets a public thank-you and nothing in Direct.
+    Applause in emoji gets a public thank-you and nothing in Direct; jokes,
+    laughter and talk between friends get nothing (app.services.comments).
     """
     settings = get_settings()
     allowed = settings.comment_reply_usernames or settings.answer_only_usernames
@@ -1801,7 +1827,17 @@ async def answer_comment(
                 logger.info("comment_replies_off", extra={"username": username})
                 return
 
-            if not comments.has_words(text):
+            profile = await agent_profile(session)
+            known = comments.keywords(profile)
+            own_username = await _own_username(instagram, access_token, channel.external_id)
+            sort = comments.sort_comment(
+                text,
+                known=known,
+                own_username=own_username,
+                author=username,
+                in_thread=in_thread,
+            )
+            if sort is comments.Sort.THANKS:
                 with suppress(Exception):
                     await instagram.reply_to_comment(
                         access_token=access_token,
@@ -1810,6 +1846,10 @@ async def answer_comment(
                     )
                 logger.info("comment_thanked", extra={"username": username})
                 return
+            if sort in (comments.Sort.OURS, comments.Sort.NOT_FOR_US):
+                logger.info("comment_left_alone", extra={"sort": str(sort)})
+                return
+            text = comments.without_our_handle(text, own_username)
 
             # The post the comment is about: fetched, its video heard and
             # summarised the first time, read back after that.
@@ -1822,6 +1862,41 @@ async def answer_comment(
                 llm_provider=llm_provider,
             )
             caption = post.caption if post is not None else None
+            keyword = comments.keyword_of(
+                text,
+                known,
+                f"{post.transcript or ''}\n{post.caption or ''}" if post is not None else None,
+            )
+            if keyword is not None and keyword.reply is None:
+                logger.info("comment_keyword_without_answer", extra={"username": username})
+                return
+            # Only for a clinic on the agent, whose reels are watched by
+            # crowds: a sentence is read before it is taken for a patient's.
+            if (
+                profile is not None
+                and sort is comments.Sort.WORDS
+                and not await comments.wants_answer(
+                    llm_provider or get_reader_llm_provider(), text, instagram_posts.describe(post)
+                )
+            ):
+                logger.info("comment_left_alone", extra={"sort": "not_a_question"})
+                return
+            # "Penil", and again "Penil" under the same reel: one answer.
+            pool = ctx.get("redis")
+            if (
+                pool is not None
+                and author_external_id
+                and media_id
+                and not await claim_event(
+                    pool,
+                    tenant_id=tenant_uuid,
+                    channel_type=str(channel.type),
+                    event_id=f"comment-answer:{media_id}:{author_external_id}:"
+                    + ("keyword" if keyword is not None else text.lower()[:80]),
+                )
+            ):
+                logger.info("comment_already_answered", extra={"username": username})
+                return
 
             # Recorded as a message from this patient, so the conversation the
             # reply lands in reads in order: what they asked, then the answer.
@@ -1845,26 +1920,46 @@ async def answer_comment(
                     author.username = username.lstrip("@")
                 await session.commit()
 
-            reply = await generate_answer(
-                session,
-                text,
-                embedding_provider=embedding_provider,
-                llm_provider=llm_provider or get_comment_llm_provider(),
-                history=(
-                    await context_for_reply(session, inbound.conversation_id)
-                    if inbound is not None
-                    else None
-                ),
-                situation=comments.situation(caption, instagram_posts.describe(post)),
+            if inbound is not None and not inbound.is_bot_enabled:
+                # A person from the clinic holds this conversation: the comment
+                # is there for them to read, and nothing is claimed in public.
+                logger.info("comment_left_to_staff", extra={"username": username})
+                return
+
+            history = (
+                await context_for_reply(session, inbound.conversation_id)
+                if inbound is not None
+                else None
             )
-            reply, _ = callbacks.extract(reply)
-            reply, needs_doctor = handoff.extract(reply)
-            # No offer to book under a comment: the doctor's rule, and the
-            # model still made one there (live, 2026-10-17).
-            reply = booking_offer.strip(reply) or reply
-            if needs_doctor and inbound is not None:
-                await handoff.flag(session, inbound.conversation_id)
-                await session.commit()
+            if keyword is not None and keyword.reply is not None and profile is not None:
+                script = comments.script_of(text)
+                reply = keyword.reply[script]
+                if not history:
+                    reply = f"{comments.GREETING[script]} {introduction(profile, script)} {reply}"
+            else:
+                reply = await generate_answer(
+                    session,
+                    text,
+                    embedding_provider=embedding_provider,
+                    # The agent brings its own model.
+                    llm_provider=llm_provider
+                    or (get_comment_llm_provider() if profile is None else None),
+                    history=history,
+                    situation=comments.situation(caption, instagram_posts.describe(post)),
+                )
+                reply, _ = callbacks.extract(reply)
+                reply = extract_booking(reply)[0]
+                reply, needs_doctor = handoff.extract(reply)
+                # No offer to book under a comment: the doctor's rule, and the
+                # model still made one there (live, 2026-10-17).
+                reply = booking_offer.strip(reply) or reply
+                # Instagram takes one message of text here: the bubbles become
+                # one, and a price card waits for the patient's own message
+                # (left out of the transcript too, so it is still sent then).
+                reply = comments.one_message(bubbles.flatten(promo_images.split(reply)[0]))
+                if needs_doctor and inbound is not None:
+                    await handoff.flag(session, inbound.conversation_id)
+                    await session.commit()
 
             answered_in_direct = False
             if reply:  # empty: the agent had no answer, the public line only
@@ -1892,7 +1987,9 @@ async def answer_comment(
                 await instagram.reply_to_comment(
                     access_token=access_token,
                     comment_id=comment_id,
-                    text=comments.public_reply(text, answered_in_direct=answered_in_direct),
+                    text=comments.public_reply(
+                        text, answered_in_direct=answered_in_direct, direct=reply
+                    ),
                 )
             logger.info("comment_answered", extra={"username": username})
     finally:

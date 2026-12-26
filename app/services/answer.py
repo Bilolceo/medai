@@ -422,7 +422,7 @@ async def generate_answer(
                     slots=slots,
                     images=images,
                     script=conversation_script(history, user_message),
-                    about=about,
+                    about=f"{about}\n\n{situation}" if situation else about,
                     address=from_dashboard(
                         str(agent_settings.get("clinic_address") or ""),
                         str(agent_settings.get("clinic_landmark") or ""),
