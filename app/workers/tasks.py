@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # which app.services.delivery then looks up by channel type. The worker is a
 # separate process from the web app, so it must do this itself.
 from app import channels  # noqa: F401  - importing it registers the adapters
-from app.channels.base import ChannelAdapter
+from app.channels.base import ChannelAdapter, ChannelType
 from app.channels.instagram.client import (
     InstagramClient,
     get_instagram_client,
@@ -67,6 +67,7 @@ from app.services import (
     message_labels,
     patient_media,
     promo_images,
+    shared_videos,
     small_talk,
     turn,
     voice_notes,
@@ -228,6 +229,30 @@ async def _held_back(
     return None
 
 
+async def _video_sent(
+    session: AsyncSession,
+    conversation_id: uuid.UUID,
+    channel: Channel | None,
+    *,
+    client: InstagramClient | None = None,
+) -> shared_videos.Card | None:
+    """What is in the doctor's own video the patient sent last, for a clinic
+    on the agent; None for any other."""
+    if channel is None or str(channel.type) != ChannelType.INSTAGRAM:
+        return None
+    profile = await agent_profile(session)
+    if profile is None:
+        return None
+    return await shared_videos.sent_here(
+        session,
+        profile=profile,
+        tenant_id=channel.tenant_id,
+        conversation_id=conversation_id,
+        client=client or get_instagram_client(),
+        access_token=decrypt(channel.credentials),
+    )
+
+
 async def process_inbound_message(
     ctx: dict[str, Any],
     tenant_id: str,
@@ -241,6 +266,7 @@ async def process_inbound_message(
     embedding_provider: EmbeddingProvider | None = None,
     llm_provider: LLMProvider | None = None,
     adapter: ChannelAdapter | None = None,
+    instagram: InstagramClient | None = None,
 ) -> None:
     """ARQ job: answer one inbound message (or one debounced batch) and send
     the reply back over the channel it arrived on.
@@ -287,6 +313,12 @@ async def process_inbound_message(
                 session, channel_id=uuid.UUID(channel_id), user_id=conversation_row.user_id
             ):
                 return
+            channel = await session.get(Channel, uuid.UUID(channel_id))
+            # The doctor's video they sent with the question, if they did. A
+            # video nobody has sent yet takes some seconds to be heard, and
+            # one that cannot be rolls the session back: before anything is
+            # read that the answer needs, and before the turn's lock.
+            video = await _video_sent(session, conversation_uuid, channel, client=instagram)
             message_text = await with_unanswered(session, conversation_uuid, message_text)
             history = await context_for_reply(session, conversation_uuid, answering=message_text)
             conversation = await session.get(Conversation, conversation_uuid)
@@ -318,6 +350,7 @@ async def process_inbound_message(
                 source=str(channel.type) if channel is not None else "bot",
                 embedding_provider=embedding_provider,
                 llm_provider=llm_provider,
+                video=shared_videos.note(video),
             )
             if turn_result.silent:
                 # A 👍 or "rahmat" that closed the exchange, or a turn the
@@ -1409,6 +1442,23 @@ async def _clinic_spoke_today(session: AsyncSession, conversation_id: uuid.UUID)
     return found.first() is not None
 
 
+async def _clinic_question_waits(session: AsyncSession, conversation_id: uuid.UUID) -> bool:
+    """Whether the clinic's last message of the day asked the patient something."""
+    last = (
+        await session.execute(
+            select(Message.content)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.sender != MessageSender.PATIENT,
+                Message.created_at >= datetime.now(UTC) - timedelta(hours=24),
+            )
+            .order_by(Message.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return last is not None and last.rstrip().endswith("?")
+
+
 async def answer_attachment(
     ctx: dict[str, Any],
     tenant_id: str,
@@ -1419,6 +1469,7 @@ async def answer_attachment(
     *,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] = db_session,
     adapter: ChannelAdapter | None = None,
+    instagram: InstagramClient | None = None,
 ) -> None:
     """ARQ job: anything sent without words -- a video, a file, a shared reel,
     a sticker, a story mention -- answered without the model.
@@ -1477,11 +1528,33 @@ async def answer_attachment(
                 # it had not read what the patient wrote.
                 logger.info("attachment_greeting_skipped_patient_wrote")
                 return
-            if await _said_today(session, conversation_uuid, ATTACHMENT_GREETINGS.values()):
+            script = await patient_media.patient_script(session, conversation_uuid)
+            offer = None
+            if kind == message_labels.SHARE:
+                channel = await session.get(Channel, uuid.UUID(channel_id))
+                video = await _video_sent(session, conversation_uuid, channel, client=instagram)
+                offer = shared_videos.offer(video, script)
+            if offer is not None and await _said_today(
+                session, conversation_uuid, [offer, f"{_HELLO[script]} {offer}"]
+            ):
+                logger.info("attachment_video_offer_skipped_repeat")
+                return
+            if offer is None and await _said_today(
+                session, conversation_uuid, ATTACHMENT_GREETINGS.values()
+            ):
                 logger.info("attachment_greeting_skipped_repeat")
                 return
-            script = await patient_media.patient_script(session, conversation_uuid)
-            if await _clinic_spoke_today(session, conversation_uuid):
+            if offer is not None:
+                # The doctor's own video, sent without a word: said what it is
+                # about -- unless a question of ours is waiting for its answer.
+                if await _clinic_question_waits(session, conversation_uuid):
+                    logger.info("attachment_video_offer_skipped_question_waits")
+                    return
+                if await _clinic_spoke_today(session, conversation_uuid):
+                    text = offer
+                else:
+                    text = f"{_HELLO[script]} {offer}"
+            elif await _clinic_spoke_today(session, conversation_uuid):
                 # Mid-conversation, "Assalomu alaykum" is the clinic greeting
                 # somebody it was talking to a minute ago (2026-11-22: a video
                 # sent while booking). A video or a file is said to have come;
@@ -1865,7 +1938,12 @@ async def answer_comment(
             keyword = comments.keyword_of(
                 text,
                 known,
-                f"{post.transcript or ''}\n{post.caption or ''}" if post is not None else None,
+                (
+                    f"{shared_videos.describe(profile, post)}\n{post.transcript or ''}"
+                    f"\n{post.caption or ''}"
+                    if post is not None
+                    else None
+                ),
             )
             if keyword is not None and keyword.reply is None:
                 logger.info("comment_keyword_without_answer", extra={"username": username})
@@ -1876,7 +1954,9 @@ async def answer_comment(
                 profile is not None
                 and sort is comments.Sort.WORDS
                 and not await comments.wants_answer(
-                    llm_provider or get_reader_llm_provider(), text, instagram_posts.describe(post)
+                    llm_provider or get_reader_llm_provider(),
+                    text,
+                    shared_videos.describe(profile, post),
                 )
             ):
                 logger.info("comment_left_alone", extra={"sort": "not_a_question"})
@@ -1945,7 +2025,7 @@ async def answer_comment(
                     llm_provider=llm_provider
                     or (get_comment_llm_provider() if profile is None else None),
                     history=history,
-                    situation=comments.situation(caption, instagram_posts.describe(post)),
+                    situation=comments.situation(caption, shared_videos.describe(profile, post)),
                 )
                 reply, _ = callbacks.extract(reply)
                 reply = extract_booking(reply)[0]

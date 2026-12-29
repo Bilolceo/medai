@@ -24,7 +24,7 @@ from app.rag.embeddings import EmbeddingProvider
 from app.rag.llm import ChatMessage, LLMProvider
 from app.repositories.appointment import AppointmentRepository
 from app.services import agent, greeting, handoff, patient_profile, small_talk
-from app.services.agent.moment import what_happened
+from app.services.agent.moment import closed_days, what_happened
 from app.services.answer import agent_profile, generate_answer
 from app.services.booking import extract as extract_booking
 from app.services.booking import settle as settle_booking
@@ -93,8 +93,12 @@ async def respond(
     settings: Settings | None = None,
     llm_provider: LLMProvider | None = None,
     embedding_provider: EmbeddingProvider | None = None,
+    video: str = "",
 ) -> TurnResult:
-    """Answer one message, and write down the booking the reply made."""
+    """Answer one message, and write down the booking the reply made.
+
+    `video` is for a clinic on the agent: what is in the doctor's video the
+    patient sent (app.services.shared_videos)."""
     resolved = settings or get_settings()
     await lock_conversation(session, conversation_id)
 
@@ -133,6 +137,8 @@ async def respond(
         situation=note,
         about=(
             await what_happened(session, conversation_id, user_id, datetime.now(UTC))
+            + await closed_days(session, datetime.now(UTC))
+            + video
             if on_agent
             else ""
         ),

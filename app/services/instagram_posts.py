@@ -14,6 +14,7 @@ is still answered, with whatever was had. Nothing raises past `context()`.
 """
 
 import logging
+import re
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -39,24 +40,31 @@ MAX_VIDEO_BYTES = 24 * 1024 * 1024
 # Whisper hears the first chunk best and a reel says what it has to say in
 # its first minutes; the prompt reads a summary anyway.
 MAX_TRANSCRIPT_CHARS = 6000
-# Not whisper-1: tried on a real reel (2026-10-20), it wrote the doctor's
-# Uzbek down as Kazakh. This one, told in the prompt what it is hearing,
-# wrote it as he said it, in three seconds. Neither takes "uz" as a
-# language code, so the prompt is how it is told.
-SPEECH_MODEL = "gpt-4o-transcribe"
+# Tried on the doctor's own reels (2026-12-26): gpt-4o-transcribe, here until
+# then, wrote five of seven down in something like Azerbaijani ("Spermanı
+# sotıb, 10 min dollargəçə"); this one wrote all seven in Uzbek. (whisper-1,
+# 2026-10-20: Kazakh.) "uz" is not taken as a language code, so the prompt is
+# how it is told -- and how it knows the words of the trade.
+SPEECH_MODEL = "gpt-transcribe"
 SPEECH_PROMPT = (
     "Urolog-androlog doktorning o‘zbek tilidagi (ba’zan rus tilidagi) tibbiy videosi: "
-    "jinsiy zaiflik, tez bo‘shanish, implant, prostatit, bepushtlik, PRP terapiya."
+    "jinsiy zaiflik, tez bo‘shanish, implant, prostatit, bepushtlik, PRP terapiya. "
+    "Atamalar: penil implant, falloprotez, varikosele, Marmar usuli, gidrotsele, "
+    "ligamentotomiya, denervatsiya, skrotoplastika, erektil disfunksiya."
 )
 _VIDEO = "VIDEO"
 
 SUMMARY_PROMPT = """\
 Quyida urolog-androlog doktorning Instagram videosidagi so'zlari (avtomatik \
 yozib olingan, xatolar bo'lishi mumkin) va postning matni berilgan. Videoda \
-nima haqida gap ketayotganini 1-2 jumlada, o'zbek lotin yozuvida yozing: \
-qaysi kasallik yoki xizmat, doktor nimani tavsiya qilyapti, narx yoki muddat \
-aytilgan bo'lsa shuni ham. Faqat videoda aytilganini yozing, o'zingizdan \
-qo'shmang. Faqat xulosaning o'zini qaytaring."""
+nima haqida gap ketayotganini o'zbek lotin yozuvida yozing.
+Birinchi qator: "Mavzu: " va 2-6 so'zda qaysi kasallik yoki xizmat haqida \
+ekani ("Mavzu: varikosele operatsiyasi"). So'zlardan mavzu aniq bilinmasa, \
+"Mavzu: noma'lum".
+Keyin 2-4 jumla: doktor nima deyapti, nimani tavsiya qilyapti, muddat \
+aytilgan bo'lsa shuni ham; izohda biror so'z yozishni so'ragan bo'lsa, qaysi \
+so'z ekanini va nimani va'da qilganini. Faqat videoda aytilganini yozing, \
+o'zingizdan qo'shmang. Faqat xulosaning o'zini qaytaring."""
 
 
 async def context(
@@ -194,12 +202,12 @@ async def _speech_to_text(data: bytes) -> str | None:
             model=SPEECH_MODEL,
             file=("reel.mp4", data, "video/mp4"),
             prompt=SPEECH_PROMPT,
-            response_format="text",
+            response_format="json",
         )
     except Exception:  # noqa: BLE001 - logged, the comment goes on without it
         logger.exception("instagram_video_transcription_failed")
         return None
-    return result if isinstance(result, str) else str(result)
+    return result.text
 
 
 async def _summarise(post: InstagramPost, provider: LLMProvider) -> None:
@@ -215,7 +223,18 @@ async def _summarise(post: InstagramPost, provider: LLMProvider) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("instagram_post_summary_failed", extra={"media_id": post.media_id})
         return
-    post.summary = summary.strip()[:600] or None
+    post.summary = summary.strip()[:1200] or None
+
+
+_TOPIC = re.compile(r"^\W*Mavzu:\s*(.{3,80}?)[.\s]*$", re.MULTILINE)
+
+
+def topic_of(post: InstagramPost | None) -> str | None:
+    """What the video is about, in a few words; None when it could not be told."""
+    found = _TOPIC.search(post.summary or "") if post is not None else None
+    if found is None or "noma'lum" in found.group(1).lower():
+        return None
+    return found.group(1)
 
 
 def describe(post: InstagramPost | None) -> str | None:

@@ -183,7 +183,8 @@ Instagram in Uzbekistan. Comments are Uzbek (Latin or Cyrillic) or Russian, \
 with typos and slang. Decide whether its writer wants something from the \
 clinic: asks about a treatment, an operation, its result, a price, the place, \
 an appointment or a sign of illness, tells of a problem of their own, or asks \
-to be written to. A short serious question counts ("narxi", "Нечи см булади").
+to be written to, or writes the one word the post asks its viewers to write in \
+the comments. A short serious question counts ("narxi", "Нечи см булади").
 It does NOT when it is a joke, banter, mockery, vulgar, an insult, a moral or \
 religious remark, praise or good wishes, talk with another reader, or cannot \
 be understood. When unsure, it does not.

@@ -42,7 +42,7 @@ from typing import Any
 
 from app.rag.llm import ChatMessage, LLMProvider
 from app.services import booking_notice, bubbles, language, phone_check, phone_guard, price_guard
-from app.services.agent import size_or_implant, weight_gain
+from app.services.agent import size_or_implant, video, weight_gain
 from app.services.agent.address import (
     address_note,
     address_when_asked,
@@ -262,6 +262,7 @@ def _turn(
     system += weight_gain.note(turns, user_message, script)
     if not second:
         system += put_off_note(intake, own, user_message)
+    system += video.reminder(about, user_message)
     return Turn(
         profile=profile,
         user_message=user_message,

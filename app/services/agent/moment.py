@@ -19,7 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.appointment import Appointment, AppointmentStatus
 from app.models.message import Message, MessageSender
 from app.models.patient_media import MediaKind, PatientMedia
-from app.services.appointment import CLINIC_TIMEZONE
+from app.repositories.appointment import AppointmentRepository
+from app.services.appointment import CLINIC_TIMEZONE, days_off
 
 _DAY_WORDS = (
     (re.compile(r"\b(?:indin(?:ga)?|индин(?:га)?|послезавтра)\b", re.IGNORECASE), 2),
@@ -113,6 +114,27 @@ _PASSED = """\
 If the visit they paid for has ALREADY PASSED and they ask about it: never say it is still to \
 come, never repeat the old time. Say sorry once, say the administrator will contact them to \
 agree a new time, and set "handoff": true. Do not ask for the payment again."""
+
+
+async def closed_days(session: AsyncSession, now: datetime) -> str:
+    """The days the doctor closed in his panel, "" when there are none.
+
+    The book simply does not list them, and the evening online hours are not
+    in the book at all: on a closed day the evening was still offered, and
+    only the booking after the payment was refused (found before the New
+    Year, 2026-12-29)."""
+    today = now.astimezone(CLINIC_TIMEZONE).date()
+    days = sorted(d for d in await days_off(AppointmentRepository(session)) if d >= today)
+    if not days:
+        return ""
+    named = ", ".join(f"{d:%A %Y-%m-%d}" + (" (TODAY)" if d == today else "") for d in days)
+    return (
+        "\n\n## DAYS THE DOCTOR DOES NOT WORK\n"
+        f"{named}. No consultation on these days: not at the clinic, not online, not in the"
+        " evening (19:00-22:00) either. Never offer or agree to one of them, and never take a"
+        " payment for one. Asked for such a day: say in one line that the doctor does not work"
+        " on it, and offer the next working day.\n"
+    )
 
 
 async def what_happened(
